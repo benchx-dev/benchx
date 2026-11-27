@@ -39,6 +39,8 @@ in this repository.
   `bx bench`, the local store, and `bx series` / `bx history`.
 - [`matmul-params`](examples/matmul-params.md) — one benchmark function with several parameter
   combinations (sizes, numpy and torch), and a numpy-vs-torch comparison with `bx compare`.
+- [`pandas-asv`](examples/pandas-asv.md) -- cross-environment comparison run of a specific benchmark
+  from the pandas ASV suite, under two pandas versions. Also shows how to run existing ASV benchmarks.
 
 ## Additional, cookbook-style examples
 
@@ -49,8 +51,6 @@ Standalone, runnable examples of local usage live in a separate repository,
   environments ([UC-04](use-cases/UC-04-cross-env.md)).
 - `examples/numpy-spin` -- NumPy built with `spin` and a target provider: a benchmark
   tracked over a series of commits, and one varied by an environment variable.
-- `examples/pandas-asv` -- cross-environment comparison run of a specific benchmark
-  from the pandas ASV suite. Also shows how to run existing ASV benchmarks.
 - `examples/arrow/demo/run.sh` — CMake + Google Benchmark walkthrough covering
   comparison profiles on a small C++ suite.
 - `examples/arrow/archery-local` — target provider walkthrough
