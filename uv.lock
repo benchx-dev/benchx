@@ -25,6 +25,7 @@ name = "benchx"
 source = { editable = "." }
 dependencies = [
     { name = "jsonschema" },
+    { name = "pyperf" },
     { name = "referencing" },
     { name = "rfc3339-validator" },
     { name = "rfc3986-validator" },
@@ -38,7 +39,6 @@ parquet = [
 test = [
     { name = "asv-runner" },
     { name = "markdown-it-py" },
-    { name = "pyperf" },
     { name = "pytest" },
 ]
 
@@ -48,7 +48,7 @@ requires-dist = [
     { name = "jsonschema", specifier = ">=4.18" },
     { name = "markdown-it-py", marker = "extra == 'test'" },
     { name = "pyarrow", marker = "extra == 'parquet'", specifier = ">=19" },
-    { name = "pyperf", marker = "extra == 'test'" },
+    { name = "pyperf" },
     { name = "pytest", marker = "extra == 'test'" },
     { name = "referencing" },
     { name = "rfc3339-validator" },
