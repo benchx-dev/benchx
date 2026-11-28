@@ -77,3 +77,26 @@ def test_unknown_kind_is_rejected_by_the_parser(documents, adhoc):
     [file] = documents(one=adhoc)
     with pytest.raises(SystemExit):
         cli.main(["validate", "--kind", "nonsense", file])
+
+
+@pytest.mark.parametrize(
+    "subcommand",
+    ["run", "bench", "config", "ingest", "series", "history", "head", "target", "compare", "validate", "view"],
+)
+def test_all_subcommands_render_help(subcommand, capsys):
+    with pytest.raises(SystemExit) as exc:
+        cli.main([subcommand, "--help"])
+    assert exc.value.code == 0
+    out = capsys.readouterr().out
+    assert subcommand in out
+    if subcommand in ("run", "bench"):
+        assert "./results" not in out
+
+
+def test_top_level_help_uses_dynamic_schema_versions(capsys):
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["--help"])
+    assert exc.value.code == 0
+    out = capsys.readouterr().out
+    assert catalog.WORK_ORDER in out
+    assert catalog.TARGET_DESCRIPTION in out

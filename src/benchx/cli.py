@@ -34,6 +34,7 @@ EXIT_OK = 0
 EXIT_INVALID = 1  # a document invalid, a result rejected, or a target without a description
 EXIT_REFUSED = 2  # the command was refused or could not be carried out
 OUTCOMES = {EXIT_OK: "ok", EXIT_INVALID: "invalid", EXIT_REFUSED: "refused"}
+DEFAULT_VIEW_PORT = 8000
 
 say = log.console(__name__)  # what `bx` shows its user: console messages
 logger = logging.getLogger(__name__)
@@ -769,7 +770,7 @@ def cmd_view(args):
         "stamp": args.stamp,
         "config": cfg,
     }
-    port = 8000 if args.port is None else args.port
+    port = DEFAULT_VIEW_PORT if args.port is None else args.port
     fallback_port = args.port is None
 
     with contextlib.ExitStack() as stack:
@@ -809,27 +810,24 @@ def cmd_view(args):
 
 
 def _add_target_options(parser, command):
-    """The options `bx bench` and `bx compare` (measure mode) share: the harness,
-    its suite and cases, its precision flags, and where the results go."""
+    """Add shared harness, suite, precision, and output options for `bench` and `compare` (measure mode)."""
     parser.add_argument(
-        "--adapter", choices=sorted(harnesses.HARNESSES), help="the harness (default: adapter.name; required)"
+        "--adapter", choices=sorted(harnesses.HARNESSES), help="benchmark harness (default: adapter.name; required)"
     )
     parser.add_argument(
         "--suite",
-        help="pyperf: the module's path in the working tree; "
-        "google-benchmark: the binary in the build directory "
+        help="suite path: pyperf module path in tree, or google-benchmark binary in BUILD_DIR "
         "(default: adapter.suite; required)",
     )
     parser.add_argument(
         "--filter",
-        help="a case filter regex (pyperf, asv: searched in the name, and in "
-        "name(p0, p1) of a parametrized benchmark; "
+        help="case filter regex (pyperf/asv: matches name or parametrized name(p0, p1); "
         "google-benchmark: --benchmark_filter)",
     )
     parser.add_argument(
         "--quantity",
         metavar="NAMES",
-        help=f"comma-separated, collected in one run (default: adapter.quantities, else "
+        help=f"comma-separated quantities to collect (default: adapter.quantities, else "
         f"{', '.join(config_mod.DEFAULTS['adapter.quantities'])}); google-benchmark also reports cpu-time",
     )
     parser.add_argument(
@@ -837,7 +835,7 @@ def _add_target_options(parser, command):
         "--env",
         action="append",
         metavar="NAME=VALUE",
-        help="set an environment variable for the benchmark (repeatable); each becomes a workload parameter",
+        help="environment variable for the benchmark process (repeatable); recorded as a workload parameter",
     )
     parser.add_argument(
         "--repetitions",
@@ -852,42 +850,39 @@ def _add_target_options(parser, command):
     )
     parser.add_argument("--min-time", type=float, help="adaptive calibration: minimum seconds per sample")
     parser.add_argument("--loops", type=int, help="pyperf: fixed calibration, inner loops per value")
-    parser.add_argument("--warmups", type=int, help="pyperf: warmup values per process (0: none)")
-    parser.add_argument("--project", help="name a project, so the results join its series (default: project)")
+    parser.add_argument("--warmups", type=int, help="pyperf: warmup values per process (0 for none)")
+    parser.add_argument("--project", help="project name for store series (default: config `project`)")
     parser.add_argument(
         "--no-project",
         action="store_true",
-        help="an ad hoc run, whatever the file's project says: filed as local/<hostname>",
+        help="mark as an ad hoc run filed under local/<hostname>, ignoring config `project`",
     )
-    parser.add_argument("--run-key", help=f"default: {command}-<UTC timestamp>")
+    parser.add_argument("--run-key", help=f"run identifier (default: {command}-<UTC timestamp>)")
     parser.add_argument(
         "--out",
-        help="directory for orders and result files (default: RESULTS/RUN_KEY, "
-        "RESULTS being paths.results, else ./results in the project root)",
+        help=f"directory for orders and result files (default: paths.results, else "
+        f"{config_mod.DEFAULTS['paths.results']!r} in the project root under RUN_KEY)",
     )
     parser.add_argument(
         "--harness-verbosity",
         type=log.parse_non_negative,
         metavar="N",
-        help=f"ask the harness to say more (default {config_mod.DEFAULTS['adapter.verbosity']}: nothing more). "
-        "pyperf and asv: 1 or more passes --verbose; Google Benchmark: N is passed as --v=N. Its output is "
-        f"logged in full. Each -v past -vv does the same (-vvv is 1). ${log.HARNESS_VERBOSITY_ENV}, adapter.verbosity",
+        help=f"harness verbosity level (default {config_mod.DEFAULTS['adapter.verbosity']}; also set via "
+        f"-v past -vv, ${log.HARNESS_VERBOSITY_ENV}, or adapter.verbosity; "
+        "pyperf/asv pass --verbose for N >= 1, google-benchmark passes --v=N)",
     )
     parser.add_argument(
         "--no-build",
         action="store_true",
-        help="ask a provider to describe each @CONFIG target instead of preparing (building) it",
+        help="ask @CONFIG target providers to describe the target instead of building/preparing it",
     )
     parser.add_argument(
-        "--source-uri", help="the source's URI (default: source.uri, else the checkout's origin remote)"
+        "--source-uri", help="repository URI recorded in provenance (default: source.uri or git origin remote)"
     )
 
 
 def _logging_options() -> argparse.ArgumentParser:
-    """The options every subcommand takes: where the log goes, how much it keeps, and how much
-    the terminal shows. The three switch flags share one destination, so
-    `--no-log`, `--log` and `--log-file PATH` exclude each other. None means not given, so
-    any flag beats the environment and the file."""
+    """Shared diagnostic logging and terminal verbosity options accepted by every subcommand."""
     parent = argparse.ArgumentParser(add_help=False)
     group = parent.add_mutually_exclusive_group()
     group.add_argument(
@@ -896,7 +891,7 @@ def _logging_options() -> argparse.ArgumentParser:
         action="store_const",
         const=False,
         default=None,
-        help="write no log (the default is bx.log in the run's output folder)",
+        help=f"disable diagnostic log output (default: {log.DEFAULT_LOG_FILENAME} in the run's output folder)",
     )
     group.add_argument(
         "--log",
@@ -904,37 +899,36 @@ def _logging_options() -> argparse.ArgumentParser:
         action="store_const",
         const=True,
         default=None,
-        help="send the whole log to stderr instead of a file",
+        help="write the full diagnostic log to stderr instead of a file",
     )
     group.add_argument(
         "--log-file",
         dest="log",
         metavar="PATH",
-        help="append the log to PATH ({out} is the run's output folder, {root} the project root)",
+        help="append the diagnostic log to PATH ({out} = run output folder, {root} = project root)",
     )
     parent.add_argument(
         "--log-level",
         type=str.lower,
         choices=list(log.LEVELS),
         metavar="LEVEL",
-        help=f"what the log keeps: {', '.join(log.LEVELS)} (default {config_mod.DEFAULTS['log_level']}; ${log.LOG_LEVEL_ENV})",
+        help=f"minimum level kept in the diagnostic log: {', '.join(log.LEVELS)} "
+        f"(default {config_mod.DEFAULTS['log_level']}; ${log.LOG_LEVEL_ENV})",
     )
     parent.add_argument(
         "-v",
         "--verbose",
         action="count",
         default=None,
-        help=f"show more on the terminal: -v every INFO record, -vv DEBUG too; each -v past -vv also asks the "
-        f"harness to say more (--harness-verbosity) (${log.VERBOSE_ENV})",
+        help=f"increase terminal detail (-v INFO, -vv DEBUG; extra -v past -vv also sets "
+        f"--harness-verbosity) (${log.VERBOSE_ENV})",
     )
     parent.add_argument(
         "-q",
         "--quiet",
         action="count",
         default=None,
-        help="show less on the terminal: -q hides the table and the other INFO messages (it keeps warnings, "
-        "errors, the start line, the not-measured section and the result line); -qq keeps "
-        "only errors and the not-measured section",
+        help="decrease terminal detail (-q hides tables and info; -qq keeps only errors and unmeasured summary)",
     )
     return parent
 
@@ -944,202 +938,198 @@ def main(argv=None):
     ap = argparse.ArgumentParser(prog="bx", description=__doc__)
     sub = ap.add_subparsers(dest="cmd", required=True)
 
-    p = sub.add_parser("run", parents=[options], help="execute one work order (schemas/work-order/0.1.0)")
-    p.add_argument("order")
-    p.add_argument("--out", help="directory for result files (default ./results)")
+    p = sub.add_parser("run", parents=[options], help=f"execute one work order ({core.catalog.WORK_ORDER})")
+    p.add_argument("order", help="path to a work-order JSON file")
     p.add_argument(
-        "--no-ingest", action="store_true", help="only write the result files; do not deliver them to the local store"
+        "--out",
+        help=f"directory for result files (default: paths.results, else "
+        f"{config_mod.DEFAULTS['paths.results']!r} in the project root)",
+    )
+    p.add_argument(
+        "--no-ingest", action="store_true", help="only write result files; do not deliver them to the local store"
     )
     p.add_argument(
         "--allow-collectors",
         action="store_true",
-        help="run the order's context collectors: commands the order names (otherwise refused)",
+        help="run context collector commands declared in the work order (e.g. CPU governor, git metadata, "
+        "compiler version); refused unless enabled",
     )
     p.set_defaults(fn=cmd_run)
 
     p = sub.add_parser(
         "bench",
         parents=[options],
-        help="benchmark one target: the single-target form of bx compare",
-        description="bx bench TARGET --suite S [FUNCTION ...]: run one target once and print a table "
-        "per case. TARGET and the options are those of bx compare: @CONFIG[=SOURCE_REF] "
-        "(the project's target provider) or a path, which the harness reads (pyperf: a "
-        "working tree; google-benchmark: BUILD_DIR[:SOURCE_DIR]). Each FUNCTION is an "
-        "exact case name; with none, the harness's default cases. The shorthand "
-        "bx bench MODULE.py [FUNCTION ...] benchmarks a Python module with pyperf: "
-        "its checkout is the target, and its path there the suite. The shorthand "
-        "bx bench PATH --adapter asv runs an asv suite, timed by pyperf: PATH holds "
-        "asv.conf.json (its benchmark_dir is the suite) or is the benchmark directory; "
-        "--filter searches name(p0, p1) per parameter combination, as asv run --bench, "
-        "and the precision flags left out come from each benchmark's own attributes. "
-        "Precision comes "
-        "from the harness's defaults, the config file (pyperf; bx config init "
-        "writes one) and the flags: flags win.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        help="benchmark one target: single-target form of bx compare",
+        description=(
+            "Run one benchmark target and print a summary table per case.\n\n"
+            "Invocation forms:\n"
+            "  bx bench TARGET --suite S [FUNCTION ...]   measure a tree, build dir, or @CONFIG provider target\n"
+            "  bx bench MODULE.py [FUNCTION ...]          shorthand for a pyperf module in its git checkout\n"
+            "  bx bench PATH --adapter asv                shorthand for an asv benchmark directory or asv.conf.json\n\n"
+            "Precedence: CLI flags > benchx.conf.json > harness defaults."
+        ),
     )
     p.add_argument(
         "target",
         metavar="TARGET",
-        help="@CONFIG[=SOURCE_REF], a path, or (with no --suite) a Python file or an asv suite",
+        help="what to benchmark: a path (working tree, or BUILD_DIR[:SOURCE_DIR] for google-benchmark), "
+        "@CONFIG[=SOURCE_REF] for a provider, or (without --suite) a pyperf .py file or asv suite directory",
     )
     p.add_argument(
         "functions",
         nargs="*",
         metavar="FUNCTION",
-        help="exact case names (default: all cases); pyperf, asv: the name of a "
-        "parametrized benchmark selects all its combinations",
+        help="specific benchmark names to run instead of all cases (exact match; for parametrized pyperf/asv "
+        "benchmarks, the base name selects all parameter combinations)",
     )
     _add_target_options(p, "bench")
-    p.add_argument("--tree", help="the shorthand's tree (default: the module's or suite's git checkout or directory)")
+    p.add_argument(
+        "--tree",
+        help="override the root checkout/directory for the MODULE.py or --adapter asv shorthand "
+        "(default: its git checkout or parent directory; not needed with TARGET --suite)",
+    )
     p.add_argument(
         "--case-timeout",
         type=float,
         help=f"seconds before one case is stopped (default: timeouts.case_s, else "
-        f"{config_mod.DEFAULTS['timeouts.case_s']:g}; asv: {harnesses.ASV.DEFAULT_CASE_TIMEOUT_S}, "
-        "all rounds, each also stopped at the benchmark's own timeout)",
+        f"{config_mod.DEFAULTS['timeouts.case_s']:g}; asv: {harnesses.ASV.DEFAULT_CASE_TIMEOUT_S} "
+        "across all rounds, each also bounded by its own benchmark timeout)",
     )
     p.add_argument(
         "--label",
         action="append",
         metavar="NAME=VALUE",
-        help="name this call's side of a session, such as env=numpy-2.0 (repeatable); the calls of a "
-        "session share --run-key, and bx compare --run reads the label with --label NAME. "
-        "Needs --run-key and --slot",
+        help="side label when joining a multi-call session (e.g. env=numpy-2.0, repeatable; requires --run-key and --slot)",
     )
     p.add_argument(
         "--round",
         metavar="R[/N]",
-        help="this call's round in a session, numbered from 0: the sides' attempts are paired by it. "
-        "R/N also says the session has N rounds, which the start line shows (nothing else uses "
-        "it). Needs --run-key and --slot",
+        help="round index (from 0) in a multi-call session; optional /N annotates progress output "
+        "(requires --run-key and --slot)",
     )
     p.add_argument(
         "--slot",
         type=int,
-        help="this call's position in the session's alternation (0, 1, 2, ...), kept by the caller's loop. "
-        "Needs --run-key",
+        help="alternation slot (0, 1, ...) when joining a multi-call session (requires --run-key)",
     )
     p.add_argument("--no-ingest", action="store_true", help="only write result files; skip the local store")
     p.set_defaults(fn=cmd_bench)
 
-    p = sub.add_parser("config", parents=[options], help="write or show benchx.conf.json")
+    p = sub.add_parser("config", parents=[options], help=f"write or show {config_mod.CONFIG_FILE}")
     p.add_argument(
         "action",
         choices=["init", "show"],
-        help="init: write a benchx.conf.json stating a harness's defaults; show: what the file and the defaults give",
+        help=f"init: write a starter {config_mod.CONFIG_FILE}; show: print resolved settings and sources",
     )
-    p.add_argument("--dir", default=".", help="init: where to write benchx.conf.json (default .)")
+    p.add_argument("--dir", default=".", help=f"init: directory for {config_mod.CONFIG_FILE} (default %(default)s)")
     p.add_argument(
         "--adapter",
         choices=sorted(harnesses.HARNESSES),
         default="pyperf",
-        help="init: the harness (default %(default)s)",
+        help="init: default harness for generated config (default %(default)s)",
     )
     p.set_defaults(fn=cmd_config)
 
-    p = sub.add_parser("ingest", parents=[options], help="sweep result files and work orders into the local store")
-    p.add_argument("paths", nargs="+")
+    p = sub.add_parser("ingest", parents=[options], help="validate and ingest result files into the local store")
+    p.add_argument("paths", nargs="+", help="result JSON files or directories to ingest")
     p.set_defaults(fn=cmd_ingest)
 
-    p = sub.add_parser("series", parents=[options], help="list series")
-    p.add_argument("--workload")
-    p.add_argument("--quantity")
+    p = sub.add_parser("series", parents=[options], help="list benchmark series in the local store")
+    p.add_argument("--workload", help="filter by workload name substring")
+    p.add_argument("--quantity", help="filter by measured quantity name")
     p.set_defaults(fn=cmd_series)
 
-    p = sub.add_parser("history", parents=[options], help="one series' points (a query; history mode is deferred)")
+    p = sub.add_parser("history", parents=[options], help="list chronological measurements for one series")
     p.add_argument("series", help="series fingerprint or prefix")
     p.set_defaults(fn=cmd_history)
 
-    p = sub.add_parser("head", parents=[options], help="the latest results in the store, newest first")
-    p.add_argument("-n", type=int, default=10, help="how many (default 10)")
-    p.add_argument("--project", help="only this store project's results (e.g. numpy, local/HOST)")
-    p.add_argument("--workload", help="only results whose benchmark name contains this")
+    p = sub.add_parser("head", parents=[options], help="show the latest results in the store, newest first")
+    p.add_argument("-n", type=int, default=10, help="maximum rows to show (default %(default)s)")
+    p.add_argument("--project", help="filter by store project name (e.g. numpy, local/HOST)")
+    p.add_argument("--workload", help="filter by workload name substring")
     shape = p.add_mutually_exclusive_group()
-    shape.add_argument("--json", action="store_true", help="print the stored documents instead")
+    shape.add_argument("--json", action="store_true", help="print raw stored JSON documents")
     shape.add_argument(
         "--table",
         action="store_true",
-        help="the `bx bench` table (median, mean ± sd, range, n, status) with revision, run and project",
+        help="format as a `bx bench` summary table with revision, run, and project",
     )
     p.set_defaults(fn=cmd_head)
 
     p = sub.add_parser(
         "target",
         parents=[options],
-        help="ask for a target's description (schemas/target-description/0.1.0)",
-        description="TARGET is @CONFIG[=SOURCE_REF], asking the provider named in "
-        "benchx.conf.json, or a build directory holding .benchx-target.json. "
-        "describe only reports a target that exists; prepare may build it.",
+        help=f"target description ({core.catalog.TARGET_DESCRIPTION})",
+        description="TARGET is @CONFIG[=SOURCE_REF] for a configured provider, or a build directory "
+        f"holding {target_mod.SIDECAR}. `describe` inspects an existing target; `prepare` may build it.",
     )
-    p.add_argument("operation", choices=["describe", "prepare"])
-    p.add_argument("target")
+    p.add_argument("operation", choices=["describe", "prepare"], help="whether to inspect or build/prepare the target")
+    p.add_argument("target", help="@CONFIG[=SOURCE_REF] or build directory path")
     p.set_defaults(fn=cmd_target)
 
     p = sub.add_parser(
         "compare",
         parents=[options],
-        help="compare two sides: read mode (--run) or measure mode (two targets)",
-        description="Read mode compares results already measured: --run KEY --baseline VALUE. "
-        "Measure mode runs two prepared targets, alternating them over "
-        "--rounds rounds, delivers the results to the local store, then compares: "
-        "BASELINE CONTENDER --suite NAME --rounds R, each target BUILD_DIR[:SOURCE_DIR] "
-        "or @CONFIG[=SOURCE_REF] (the project's target provider). "
-        "The variants profile takes one target: its sides are two values of one "
-        "benchmark parameter (--vary), as in TARGET --profile variants --suite NAME "
-        "--rounds R.",
+        help="compare two sides: read mode (--run) or measure mode (targets)",
+        description="Read mode analyzes existing results (--run KEY --baseline VALUE).\n"
+        "Measure mode alternates runs over --rounds rounds, ingests results, then compares:\n"
+        "  BASELINE CONTENDER --suite NAME --rounds R\n"
+        "With --profile variants, measure one target across two values of a parameter (--vary).",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     p.add_argument("targets", nargs="*", metavar="TARGET", help="measure mode: BASELINE CONTENDER (variants: TARGET)")
-    p.add_argument("--profile", choices=list(compare_mod.PROFILES), help="default: compare.profile")
+    p.add_argument(
+        "--profile",
+        choices=list(compare_mod.PROFILES),
+        help="comparison profile (default: compare.profile; required)",
+    )
     p.add_argument(
         "--vary",
         metavar="NAME",
-        help="variants: the workload parameter whose two values are the sides "
-        "(default: the only parameter the results carry)",
+        help="variants: workload parameter whose two values form the sides (default: the sole parameter present)",
     )
     p.add_argument(
         "--k",
         type=float,
-        help="confidence in normal sigmas: the threshold is the t quantile with that two-sided tail, "
-        f"times the noise (default: compare.k, else {config_mod.DEFAULTS['compare.k']:g})",
+        help="confidence threshold in normal sigmas (t quantile * noise; "
+        f"default: compare.k, else {config_mod.DEFAULTS['compare.k']:g})",
     )
     p.add_argument(
         "--min-rounds",
         type=int,
-        help=f"fewest paired rounds for a verdict (default: compare.min_rounds, else "
+        help=f"minimum paired rounds required for a verdict (default: compare.min_rounds, else "
         f"{config_mod.DEFAULTS['compare.min_rounds']})",
     )
-    p.add_argument("--json", action="store_true")
+    p.add_argument("--json", action="store_true", help="emit the full comparison document as JSON")
     p.add_argument(
-        "--tables", action="store_true", help="after the summary, asv-style tables: one per side, then the changes"
+        "--tables", action="store_true", help="print per-side and change tables after the comparison summary"
     )
     p.add_argument(
         "--all",
         action="store_true",
-        help="with --tables: every row of the change table, not only the changed ones (as asv continuous)",
+        help="with --tables: show unchanged rows as well as changed ones",
     )
-    p.add_argument(
-        "--label", help="read mode: the label that names the sides (environments); measure mode: NAME=BASE,CONTENDER"
-    )
+    p.add_argument("--label", help="environments: label name (read mode) or NAME=BASE,CONTENDER (measure mode)")
     p.add_argument(
         "--baseline",
-        help="revisions: a revision or tree id prefix; environments: the label value; "
-        "variants: the parameter's recorded value, quotes included ('baseline'); "
-        "required in read mode, and in measure mode only for variants "
-        "(default: the first declared value)",
+        help="baseline identifier (revisions: revision/tree prefix; environments: label value; "
+        "variants: parameter value; required in read mode and variants measure mode)",
     )
     read = p.add_argument_group("read mode")
-    read.add_argument("--run", help="run key")
+    read.add_argument("--run", help="run key in the store")
     read.add_argument(
-        "--results", nargs="+", help="compare these result files or directories directly, without using the local store"
+        "--results", nargs="+", help="compare these result files or directories directly without the local store"
     )
     measure = p.add_argument_group("measure mode")
     measure.add_argument(
         "--rounds",
         type=int,
-        help=f"alternation rounds; each runs both sides once (default: compare.rounds, else "
+        help=f"alternation rounds running both sides once each (default: compare.rounds, else "
         f"{config_mod.DEFAULTS['compare.rounds']})",
     )
     measure.add_argument(
-        "--no-ingest", action="store_true", help="write result files and compare in memory; skip the local store"
+        "--no-ingest", action="store_true", help="write result files and compare in memory without updating the store"
     )
     _add_target_options(measure, "compare")
     p.set_defaults(fn=cmd_compare)
@@ -1148,14 +1138,14 @@ def main(argv=None):
         "validate",
         parents=[options],
         help="check documents against their schema and rules",
-        description="Report every problem in each document, or nothing when all are valid.",
+        description="Report schema or rule errors in each document, or remain quiet when all are valid.",
     )
-    p.add_argument("files", type=Path, nargs="+")
+    p.add_argument("files", type=Path, nargs="+", help="JSON files to validate")
     p.add_argument(
         "--kind",
         choices=get_args(Kind),
         default="measurement-result",
-        help="kind of document being checked (default: %(default)s)",
+        help="document kind to validate as (default %(default)s)",
     )
     p.set_defaults(fn=cmd_validate)
 
@@ -1164,12 +1154,16 @@ def main(argv=None):
         parents=[options],
         help="build and serve the static benchmark dashboard",
         description="Build static dashboard views from the local Parquet store, JSON result files "
-        "(--results, no PyArrow required), or a runs/<sha>/<node>/ directory (--runs). "
-        "With no --out, builds into a temporary directory and serves locally until Ctrl-C; "
-        "with --out DIR, writes the static site (add --serve to also serve it).",
+        "(--results, no PyArrow required), or a runs/<sha>/<node>/ directory (--runs).\n"
+        "Without --out, builds into a temporary directory and serves locally until Ctrl-C; "
+        "with --out DIR, writes the static site (add --serve to serve it too).",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     src = p.add_mutually_exclusive_group()
-    src.add_argument("--store", help="local Parquet store (default: paths.store / $BENCHX_HOME/store.parquet)")
+    src.add_argument(
+        "--store",
+        help=f"local Parquet store (default: paths.store / ${config_mod.HOME_ENV}/{config_mod.DEFAULT_STORE})",
+    )
     src.add_argument("--results", nargs="+", help="JSON result files or directories, read directly without PyArrow")
     src.add_argument("--runs", help="runs/<sha>/<node>/ directory holding run.parquet and results.parquet")
     p.add_argument("--out", help="write the static site into DIR instead of a temporary directory")
@@ -1179,7 +1173,7 @@ def main(argv=None):
         "--port",
         type=int,
         default=None,
-        help="TCP port for local serving (default 8000, falling back to a free port if busy)",
+        help=f"TCP port for local serving (default {DEFAULT_VIEW_PORT}, falling back to a free port if busy)",
     )
     p.add_argument("--open", action="store_true", help="open the served dashboard in the default web browser")
     p.add_argument("--project-file", help="project.json describing title, links, and upstream commit URL")
