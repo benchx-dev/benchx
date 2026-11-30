@@ -91,6 +91,7 @@ invalid_link_anchors = true
 
 [project.theme]
 language = "en"
+favicon = "assets/favicon.svg"
 features = [
   "content.action.edit",
   "content.code.copy",
