@@ -67,3 +67,22 @@ def test_pyperf_calibration_is_one_or_the_other():
 
 def test_pyperf_precision_falls_back_to_its_defaults():
     assert harnesses.PYPERF.precision({}) == adapters.get("pyperf").default_precision()
+
+
+def test_every_adapter_satisfies_harness_adapter_protocol():
+    for adapter in adapters.ADAPTERS.values():
+        assert isinstance(adapter, adapters.base.HarnessAdapter)
+
+
+def test_harness_abc_cannot_be_instantiated():
+    with pytest.raises(TypeError):
+        harnesses.Harness()
+
+
+def test_harness_exposes_adapter_capabilities():
+    assert harnesses.GOOGLE_BENCHMARK.adapter is adapters.gbench
+    assert not harnesses.GOOGLE_BENCHMARK.suite_is_source
+    assert not harnesses.GOOGLE_BENCHMARK.supports_variants
+    assert harnesses.PYPERF.suite_is_source and harnesses.PYPERF.supports_variants
+    assert harnesses.ASV.suite_is_source and harnesses.ASV.supports_variants
+    assert "wall-time" in harnesses.PYPERF.quantities

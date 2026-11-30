@@ -279,7 +279,7 @@ def settle(tree, monkeypatch, *argv):
     monkeypatch.setattr(cli, "cmd_bench", lambda args: seen.append(args) or cli.EXIT_OK)
     monkeypatch.chdir(tree)
     assert cli.main(["bench", "TARGET", *argv]) == cli.EXIT_OK
-    return cli._common(config.load(tree), seen[0])
+    return cli._common(config.load(tree), seen[0])[0]
 
 
 def test_asv_is_timed_by_pyperf_so_the_two_share_a_family():
@@ -294,13 +294,13 @@ def test_asv_is_timed_by_pyperf_so_the_two_share_a_family():
 def test_a_file_serves_the_adapters_that_share_its_precision(tree, monkeypatch, named, given):
     write_config(tree, adapter={"name": named, **TIMING})
     settings = settle(tree, monkeypatch, "--adapter", given, "--suite", "s")
-    assert settings["adapter"] == given and settings["suite"] == "s"
-    assert levels(harnesses.get(given).precision({}, settings["file_precision"])) == {"process": 5, "value": 3}
+    assert settings.adapter == given and settings.suite == "s"
+    assert levels(harnesses.get(given).precision({}, settings.file_precision)) == {"process": 5, "value": 3}
 
 
 def test_without_an_adapter_flag_the_files_adapter_is_used(tree, monkeypatch):
     write_config(tree, adapter={"name": "asv", **TIMING})
-    assert settle(tree, monkeypatch, "--suite", "s")["adapter"] == "asv"
+    assert settle(tree, monkeypatch, "--suite", "s").adapter == "asv"
 
 
 @pytest.mark.parametrize(

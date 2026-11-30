@@ -78,12 +78,45 @@ import subprocess
 import textwrap
 import time
 from pathlib import Path
+from typing import Any, Protocol, runtime_checkable
 
 from .. import log
 from ..core import Refusal, Rejected
 from .benchx_params import combination, search_name
 
 logger = logging.getLogger(__name__)
+
+
+@runtime_checkable
+class HarnessAdapter(Protocol):
+    """Contract implemented by every runner-side adapter module (`adapters.{asv,gbench,pyperf}`)."""
+
+    NAME: str
+    PRODUCER: dict
+    QUANTITIES: dict
+    CONTEXT_KEY: str
+    WORKLOAD_PARAMETERS: bool
+    SUITE_IS_SOURCE: bool
+
+    def default_precision(self) -> dict: ...
+    def protocol(self, precision: dict) -> tuple[dict, Any]: ...
+    def locate(self, target_path, suite: str, env: dict, timeout=None) -> Any: ...
+    def list_cases(self, runnable, case_filter: str | None, env: dict, timeout=None) -> list[str]: ...
+    def run_case(
+        self,
+        runnable,
+        case: str,
+        invocation,
+        env: dict,
+        timeout,
+        native_path,
+        env_names=None,
+        harness_verbosity: int = 0,
+    ) -> dict: ...
+    def attempted(self, applied: dict) -> int: ...
+    def translate(self, case: str, quantities: list[str], run: dict, attempted: int) -> list[dict]: ...
+    def context_facts(self, native: dict | None) -> tuple[dict, dict]: ...
+    def harness(self, info: dict) -> dict: ...
 
 
 class Unsupported(Rejected):
