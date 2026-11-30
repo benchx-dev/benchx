@@ -379,29 +379,6 @@ def test_variants_run_one_order_per_value_and_round_with_that_values_cases_only(
 
 
 @requires_pyarrow
-def test_variants_the_baseline_is_the_first_declared_value_and_can_be_swapped(tmp):
-    pytest.importorskip("pyperf")
-    tree = variants_tree(tmp, VARIANTS)
-    doc, _, said = run_variants(tmp, tree)
-    assert doc["failed_invariants"] == [] and (doc["sides"]["baseline"], doc["sides"]["contender"]) == (
-        "'baseline'",
-        "'variant'",
-    )
-    assert "varying: role (the only parameter)" in said
-    assert doc["units"][0]["workload"] == {"name": "bench_truncate"} and doc["units"][0]["effect"]["value"] > 0
-    swapped, _, _ = run_variants(tmp, tree, baseline="'variant'", out=tmp / "out2", run_key="v2")
-    assert swapped["failed_invariants"] == [] and (swapped["sides"]["baseline"], swapped["sides"]["contender"]) == (
-        "'variant'",
-        "'baseline'",
-    )
-    assert swapped["units"][0]["effect"]["value"] < 0
-    # Slot 0 of the swapped run is the variant.
-    assert next(d for d in measurands(Store(tmp / "s.parquet"), "v2") if d["procedure"]["slot"] == 0)["coordinates"][
-        "workload"
-    ]["parameters"] == {"role": "'variant'"}
-
-
-@requires_pyarrow
 def test_variants_an_environment_variable_is_a_second_parameter(tmp):
     pytest.importorskip("pyperf")
     tree, store = variants_tree(tmp, VARIANTS), Store(tmp / "s.parquet")

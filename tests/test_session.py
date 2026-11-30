@@ -91,32 +91,12 @@ def compare_dirty(builds, tmp, **extra):
 
 
 @requires_pyarrow
-def test_a_dirty_side_is_compared_and_labeled_local_only(repo, tmp, builds):
-    """UC-03 §10: the comparison runs, says before measuring which side is not clean, and is local-only."""
-    (repo["wt-head"] / "bench.cpp").write_text("// uncommitted\n")
-    doc, said = compare_dirty(builds, tmp)
-    assert doc["failed_invariants"] == [] and doc["local_only"] is True
-    assert verdicts(doc)
-    notes = [m for m in said if "local-only" in m]
-    assert len(notes) == 1 and notes[0].startswith(f"contender tree {repo['wt-head']} is dirty")
-    assert said.index(notes[0]) < said.index(next(m for m in said if m.startswith("round 1/4")))  # before measuring
-    caveats = {c for u in doc["units"] for c in u["caveats"]}
-    assert {"contender: dirty-subject-tree", "contender: dirty-benchmark-tree"} <= caveats
-
-
-@requires_pyarrow
 def test_both_dirty_sides_are_named(repo, tmp, builds):
     (repo["wt-base"] / "bench.cpp").write_text("// uncommitted, base\n")
     (repo["wt-head"] / "bench.cpp").write_text("// uncommitted, head\n")
     doc, said = compare_dirty(builds, tmp)
     assert doc["failed_invariants"] == [] and doc["local_only"] is True
     assert [m.split()[0] for m in said if "local-only" in m] == ["baseline", "contender"]
-
-
-@requires_pyarrow
-def test_clean_sides_say_nothing_and_are_not_local_only(repo, tmp, builds):
-    doc, said = compare_dirty(builds, tmp)
-    assert doc["local_only"] is False and not [m for m in said if "local-only" in m]
 
 
 @requires_pyarrow

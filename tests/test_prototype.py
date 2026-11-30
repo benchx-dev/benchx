@@ -235,28 +235,6 @@ def test_ad_hoc_is_thin_and_a_dirty_run_is_accepted(repo, tmp):
 
 
 @requires_pyarrow
-def test_revisions_labels_a_dirty_side_local_only(repo, tmp):
-    """Criterion 7, UC-03 §10: a revisions comparison with a dirty side is compared and labeled
-    local-only, and the sides that are not clean are named."""
-    out = _dirty_run(
-        repo,
-        tmp,
-        lambda base, head: [{"build": base, "source": repo["wt-base"]}, {"build": head, "source": repo["wt-head"]}],
-        "dirty-rev",
-    )
-    store = Store(tmp / "store.parquet")
-    store.ingest_paths([out])
-    doc = compare.compare(store.documents("dirty-rev"), run_key="dirty-rev", profile="revisions", baseline=repo["base"])
-    assert doc["failed_invariants"] == [] and doc["local_only"] is True
-    assert doc["units"] and core.check(doc, "comparison-document") == []
-    caveats = {c for u in doc["units"] for c in u.get("caveats", [])}
-    assert {"contender: dirty-subject-tree", "contender: dirty-benchmark-tree"} <= caveats
-    assert not any(c.startswith("baseline:") for c in caveats)  # the clean side is not named
-    shown = compare.render(doc)
-    assert "[local-only]" in shown and "contender: dirty-subject-tree" in shown
-
-
-@requires_pyarrow
 def test_environments_labels_a_dirty_side_local_only(repo, tmp):
     """Criterion 7, schema §5.5: the environments profile still allows a dirty side, labeled."""
     out = _dirty_run(

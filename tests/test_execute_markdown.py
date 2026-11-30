@@ -378,3 +378,54 @@ def test_a_case_that_bx_bench_could_not_measure_fails_the_run(bench_example, rep
 def test_cases_that_bx_bench_measured_pass(bench_example, repo):
     page = page_of(repo, f"```sh\nbx bench bench_x.py bench_ok {QUICK} --run-key good\n```\n")
     assert "bench_ok" in page and "success" in page
+
+
+def test_hidden_python_block_runs_without_appearing_or_breaking_snapshots(repo):
+    md = "```sh\necho fresh\n```\n\n```python hidden\nassert 'fresh' in LAST_STDOUT\n```\n\n```text\nOLD\n```\n"
+    page = page_of(repo, md)
+    assert "```text\nfresh\n```" in page
+    assert "OLD" not in page and "hidden" not in page and "LAST_STDOUT" not in page
+
+
+def test_hidden_python_assertion_failure_fails_the_run(repo):
+    source = source_of(repo, "```python hidden\nassert False, 'boom'\n```\n")
+    output = repo.parent / "out" / "ex.md"
+    with pytest.raises(AssertionError, match="boom"):
+        runner.run(source, output, repo.parent / "logs")
+    assert not output.exists()
+
+
+def test_last_stdout_and_stderr_are_captured_separately(repo):
+    md = (
+        "```sh\n"
+        "echo out-msg\n"
+        "echo err-msg >&2\n"
+        "```\n\n"
+        "```python hidden\n"
+        "assert LAST_STDOUT.strip() == 'out-msg'\n"
+        "assert LAST_STDERR.strip() == 'err-msg'\n"
+        "assert 'out-msg' in LAST_OUTPUT and 'err-msg' in LAST_OUTPUT\n"
+        "```\n"
+    )
+    page = page_of(repo, md)
+    assert "out-msg" in page and "err-msg" in page
+
+
+def test_scratch_and_chdir_persist_across_sh_blocks_and_restore_cwd(repo):
+    before_cwd = Path.cwd()
+    md = (
+        "```python hidden\n"
+        "import os\n"
+        "work = SCRATCH / 'case'\n"
+        "work.mkdir()\n"
+        "os.chdir(work)\n"
+        "```\n\n"
+        "```sh\n"
+        "touch created_in_scratch\n"
+        "```\n\n"
+        "```python hidden\n"
+        "assert (SCRATCH / 'case' / 'created_in_scratch').is_file()\n"
+        "```\n"
+    )
+    page_of(repo, md)
+    assert Path.cwd() == before_cwd

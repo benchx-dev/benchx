@@ -2,9 +2,9 @@
 
 | | |
 |---|---|
-| **Status** | draft |
+| **Status** | executable |
 | **Owner** | |
-| **Last updated** | |
+| **Last updated** | 2026-11-30 |
 | **Related** |  |
 
 ### 1. Summary
@@ -32,49 +32,49 @@ the benchmark may report one or multiple measurements (CPU time, peak memory).
 - **Frequency:** on demand
 
 
-### 4. Workflow sketch
+### 4. Executable workflow
 
-Currently, to run a single benchmark in SciPy, one does
-(the workflow is similar for other projects which rely on `asv`)
+```python hidden
+import sys
 
-```
-$ spin bench -t time_eigvals
+sys.path.insert(0, str(REPO_ROOT / "tools"))
+import uc_fixtures as fx
 
-# snip
-
-[50.00%] ··· Running (linalg.Bench.time_eigvals--).
-[100.00%] ··· linalg.Bench.time_eigvals                                               ok
-[100.00%] ··· ====== ============ =========== ============
-              --                           module
-              ------------------- ------------------------
-               size   contiguous     numpy       scipy
-              ====== ============ =========== ============
-                20      contig      127±40μs    124±30μs
-                20      nocont      121±30μs    128±30μs
-                20     fcontig      108±30μs    106±30μs
-               100      contig      9.14±3ms    15.0±8ms
-               100      nocont     12.6±10ms    10.4±5ms
-               100     fcontig      16.0±6ms    9.76±3ms
-               500      contig        n/a      492±300ms
-               500      nocont        n/a      572±300ms
-               500     fcontig        n/a      676±300ms
-               1000     contig        n/a      2.57±0.7s
-               1000     nocont        n/a      3.48±0.5s
-               1000    fcontig        n/a      3.75±0.06s
-              ====== ============ =========== ============
+fx.new_repo(SCRATCH, "uc01-clean", {"mod.py": fx.PARAMETRIZED_MOD})
 ```
 
-Here `time_eigvals` resolves to the benchmark function `benchmarks/benchmarks/linalg.py::Bench.time_eigvals`, which is parametrized with three parameters,
-`size`, `contiguous` and `module`.
-The `spin bench` command runs in an existing environment and may set environment
-variables before invoking the benchmarking too that its `bench` command abstracts.
-In this design the target is the project's own in-place build (for `spin`, the one
-`spin build` made), which benchx runs and records without building; a dirty tree
-is allowed and recorded as dirty.
+Run every declared combination of a parametrized pyperf benchmark and inspect the local store:
 
-The default view is just display. However, results need saving according to the schema,
-for a user might want to add their own view/analysis postprocessing, which is
-too problem-specific to specify here.
+```sh
+$ bx bench mod.py --processes 2 --values 2 --loops 20 --no-project
+```
+
+```python hidden
+assert "bench_scale [size=10]" in LAST_STDOUT and "bench_scale [size=100]" in LAST_STDOUT
+```
+
+```sh
+$ bx head
+```
+
+```python hidden
+assert "4 result(s)" in LAST_STDOUT
+```
+
+Editing `mod.py` without committing still executes cleanly, flagging the result with `dirty-subject-tree`:
+
+```python hidden
+tree = fx.new_repo(SCRATCH, "uc01-dirty", {"mod.py": fx.PARAMETRIZED_MOD})
+(tree / "mod.py").write_text(fx.PARAMETRIZED_MOD + "# uncommitted edit\n", encoding="utf-8")
+```
+
+```sh
+$ bx bench mod.py --processes 2 --values 2 --loops 20 --no-project
+```
+
+```python hidden
+assert "dirty-subject-tree" in LAST_STDOUT
+```
 
 
 ### 5. Study design

@@ -2,9 +2,9 @@
 
 | | |
 |---|---|
-| **Status** | draft |
+| **Status** | executable |
 | **Owner** | Maanas Arora |
-| **Last updated** | |
+| **Last updated** | 2026-11-30 |
 | **Related** | |
 
 ### 1. Summary
@@ -37,64 +37,67 @@ time, and the chance of shipping a regression.
 - **Trigger:** a command they type on a laptop, or approving a CI run
 - **Frequency:** on demand or per specific commits as requested
 
-### 4. Workflow sketch
+### 4. Executable workflow
 
-**Path A - local**:
+```python hidden
+import json
+import sys
 
-Using the `spin` library (which currently uses `asv` underneath).
+from benchx import compare, core
 
-An example snippet (adapted from https://github.com/numpy/numpy/pull/31345 for this new use case):
-
-```
-$ spin bench -t Sort.time_argsort --compare main
-
-Comparing 4b3a4815 <reverse-sorts> against 532a1c5d <main>
-
-| Change | kind  | dtype   | array_type             |  Before |   After | Ratio [95% CI]       | Pairs |
-|--------|-------|---------|------------------------|---------|---------|----------------------|-------|
-| slower | merge | int32   | ('sorted_block', 1000) | 8.26 ms | 9.08 ms | 1.099 [1.091, 1.107] |    60 |
-| faster | quick | float32 | ('reversed',)          | 23.5 ms | 21.8 ms | 0.928 [0.901, 0.955] |   120 |
-| faster | merge | uint32  | ('sorted_block', 100)  | 12.4 ms | 11.4 ms | 0.919 [0.910, 0.928] |    60 |
-| faster | quick | int64   | ('sorted_block', 100)  | 39.0 ms | 35.8 ms | 0.918 [0.897, 0.939] |   120 |
-| faster | quick | int64   | ('sorted_block', 10)   | 39.5 ms | 36.1 ms | 0.914 [0.899, 0.929] |   120 |
-| faster | quick | float32 | ('uniform',)           | 1.55 ms | 1.37 ms | 0.884 [0.871, 0.897] |    60 |
-| faster | merge | int32   | ('sorted_block', 10)   | 20.4 ms | 17.6 ms | 0.863 [0.858, 0.868] |    60 |
-
-7 of 84 comparisons shown: 6 faster · 1 slower · 0 inconclusive.
-77 unchanged, hidden.  --show-all to list them.
-Equivalence band: ±2%.
-
+sys.path.insert(0, str(REPO_ROOT / "tools"))
+import uc_fixtures as fx
 ```
 
-This compares the currently checked-out branch with the local `main` branch on
-a parametrized `Sort.time_argsort` benchmark with parameters (at that time)
-`kind`, `dtype`, and `array_type`.
+#### Clean revision builds detect a regression
 
-The `spin bench` command runs in an existing environment and may set environment
-variables before the benchmark run, abstracted by the CLI interface.
+Compare prepared baseline and contender build directories with a 2x slowdown on `BM_Quiet/1024`:
 
-In this design `spin` is the target provider and the front end: it builds the
-current checkout and `main` (each cached by commit and configuration), then
-calls benchx with the two prepared targets. benchx's session loop issues one
-work order per side per round, alternating the sides under one `run_key`, runs
-the comparator with the `revisions` profile, and returns the comparison
-document for `spin` to render (`system-decomposition.md` §3.4). Environment
-variables such as thread caps go in the work order's environment policy, not
-in `spin`'s shell. If the current checkout has uncommitted changes, the
-comparison still runs and is labeled local-only (§10). Plain `spin bench`
-(UC-01) is the same path with one target and no comparison.
-
----
-
-**Path B - CI**: (Future - not present on NumPy yet)
-
-Add a comment on the GitHub PR that can look like this:
-
-```
-/bench
+```python hidden
+fx.setup_gbench_builds(SCRATCH, REPO_ROOT, "uc03-clean")
 ```
 
-A bot will produce a comment showing benchmark results and a summary.
+```sh
+$ bx compare build-base build-head \
+    --profile revisions --adapter google-benchmark --suite demo-bench \
+    --rounds 4 --min-rounds 4 --no-project --json
+```
+
+```python hidden
+doc = json.loads(LAST_STDOUT)
+assert core.check(doc, "comparison-document") == []
+assert doc["failed_invariants"] == [] and doc["local_only"] is False
+assert "local-only" not in LAST_STDERR
+matching = [u for u in doc["units"] if u["workload"]["name"] == "BM_Quiet/1024"]
+assert len(matching) == 1 and matching[0]["verdict"] == "regressed"
+```
+
+#### Dirty contender checkouts are compared as `local_only` (§10)
+
+```python hidden
+_, wt_head = fx.setup_gbench_builds(SCRATCH, REPO_ROOT, "uc03-dirty")
+(wt_head / "bench.cpp").write_text((wt_head / "bench.cpp").read_text(encoding="utf-8") + "// uncommitted edit\n")
+```
+
+```sh
+$ bx compare build-base build-head \
+    --profile revisions --adapter google-benchmark --suite demo-bench \
+    --rounds 4 --min-rounds 4 --no-project --json
+```
+
+```python hidden
+doc = json.loads(LAST_STDOUT)
+assert core.check(doc, "comparison-document") == []
+assert doc["failed_invariants"] == [] and doc["local_only"] is True
+dirty_lines = [line for line in LAST_STDERR.splitlines() if "local-only" in line]
+assert len(dirty_lines) == 1 and "contender tree" in dirty_lines[0] and "is dirty" in dirty_lines[0]
+assert LAST_STDERR.index(dirty_lines[0]) < LAST_STDERR.index("round 1/4")
+caveats = {c for u in doc["units"] for c in u.get("caveats", [])}
+assert {"contender: dirty-subject-tree", "contender: dirty-benchmark-tree"} <= caveats
+assert not any(c.startswith("baseline:") for c in caveats)
+shown = compare.render(doc)
+assert "[local-only]" in shown and "contender: dirty-subject-tree" in shown
+```
 
 ### 5. Study design
 
