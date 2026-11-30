@@ -8,6 +8,7 @@ gitignored and never committed. In it:
   URL is its path in the docs folder, and Zensical takes one, so the site keeps `/`, `/schemas/`
   and `/examples/` and has no `/generated/`;
 - index.md, from the repository README (links to docs/... rewritten);
+- assets/favicon.svg, copied from src/benchx/views/static/favicon.svg;
 - schemas/index.md, listing every schema;
 - schemas/<name>.md, one reference page per schema (newest version);
 - schemas/<name>/<version>/schema.json and examples/*.json, so the raw
@@ -37,6 +38,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SCHEMAS = ROOT / "src" / "benchx" / "schemas"
+FAVICON = ROOT / "src" / "benchx" / "views" / "static" / "favicon.svg"
 DOCS = ROOT / "docs"
 REPO_URL = "https://github.com/benchx-dev/benchx"  # keep in step with repo_url in zensical.toml
 URN = re.compile(r"^urn:benchx:schema:(?P<name>[a-z0-9-]+):(?P<version>[0-9.]+)(?:#(?P<frag>.*))?$")
@@ -633,6 +635,9 @@ def main() -> None:
 
     # Landing page from the repository README.
     write("index.md", rewrite_readme((ROOT / "README.md").read_text(), "docs/"))
+
+    # Project favicon shared with the dashboard views.
+    write("assets/favicon.svg", FAVICON.read_bytes())
 
     # Schema reference pages and raw documents.
     pages = discover()
