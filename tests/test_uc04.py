@@ -3,7 +3,7 @@
 The two environments are emulated in process: an environment variable stands for
 what differs between two venvs, and a context collector (or a setup file) reads it,
 as it would read a package version. The session flags are `bx bench`'s --run-key,
---label, --round and --slot; the comparison is `bx compare --run`.
+--label, --round and --slot; the comparison is `bx compare --run-key`.
 """
 
 import json
@@ -74,7 +74,7 @@ def loop(sides, monkeypatch, rounds=3):
 
 def compare(capsys, baseline="a", run_key="S"):
     code = cli.main(
-        ["compare", "--run", run_key, "--profile", "environments", "--label", "env", "--baseline", baseline]
+        ["compare", "--run-key", run_key, "--profile", "environments", "--label", "env", "--baseline", baseline]
     )
     return code, capsys.readouterr().out
 
@@ -126,7 +126,7 @@ def test_a_label_missing_on_a_call_is_refused_with_advice(tree, monkeypatch, cap
     write_config(tree, {})
     call("a", 0, 0, dep="1.0", monkeypatch=monkeypatch)
     capsys.readouterr()
-    cli.main(["compare", "--run", "S", "--profile", "environments", "--label", "env_name", "--baseline", "a"])
+    cli.main(["compare", "--run-key", "S", "--profile", "environments", "--label", "env_name", "--baseline", "a"])
     out = capsys.readouterr()
     assert "provenance.labels.env_name" in out.out + out.err
     assert "--label NAME=VALUE" in out.out + out.err
@@ -152,7 +152,7 @@ def test_tables_name_the_sides_by_their_label(tree, monkeypatch, capsys):
     loop({"a": {"dep": "1.0"}, "b": {"dep": "2.0"}}, monkeypatch)
     capsys.readouterr()
     code = cli.main(
-        ["compare", "--run", "S", "--profile", "environments", "--label", "env", "--baseline", "a", "--tables"]
+        ["compare", "--run-key", "S", "--profile", "environments", "--label", "env", "--baseline", "a", "--tables"]
     )
     out = capsys.readouterr().out
     assert code == cli.EXIT_OK

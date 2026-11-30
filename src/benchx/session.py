@@ -368,7 +368,7 @@ def _stopped(slot, run_key, store, where):
         if slot:
             logger.log(
                 logging.ERROR if isinstance(error, Exception) else logging.WARNING,
-                "stopped in %s after %d slot(s) were ingested into %s; bx compare --run %s compares what is there",
+                "stopped in %s after %d slot(s) were ingested into %s; bx compare --run-key %s compares what is there",
                 where,
                 slot,
                 store.path,

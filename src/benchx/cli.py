@@ -918,7 +918,6 @@ _MEASURE_ONLY = (
     *harnesses.FLAG_NAMES,
     "project",
     "no_project",
-    "run_key",
     "out",
     "source_uri",
     "no_build",
@@ -933,13 +932,13 @@ def _flags(args, names):
 
 def _mode(args, profile) -> str:
     """read or measure. Measure mode takes two targets, except for variants, whose sides are two
-    values of one parameter of one target; and there `--baseline` picks the baseline value."""
+    values of one parameter of one target; and there `--baseline` picks the baseline value.
+    Targets select measure mode, where --run-key names the new run; without them --run-key names
+    the run to read."""
     variants = profile == "variants"
     targets = "one target" if variants else "two targets"
-    if args.targets and args.run:
-        raise UsageError(f"give {targets} or --run, not both")
-    if not args.targets and not args.run:
-        raise UsageError(f"give {targets} (measure mode) or --run KEY (read mode)")
+    if not args.targets and not args.run_key:
+        raise UsageError(f"give {targets} (measure mode) or --run-key KEY (read mode)")
     if args.targets:
         if len(args.targets) != (1 if variants else 2):
             raise UsageError(
@@ -948,7 +947,7 @@ def _mode(args, profile) -> str:
                 else "measure mode takes exactly two targets: BASELINE CONTENDER"
             )
         if wrong := _flags(args, ("results",) if variants else _READ_ONLY):
-            raise UsageError(f"{', '.join(wrong)} belongs to read mode (--run)")
+            raise UsageError(f"{', '.join(wrong)} belongs to read mode (--run-key KEY, no targets)")
         return "measure"
     if wrong := _flags(args, _MEASURE_ONLY):
         raise UsageError(f"{', '.join(wrong)} belongs to measure mode ({targets})")
@@ -968,7 +967,9 @@ def cmd_compare(args):
     except (UsageError, config_mod.ConfigError) as e:
         say.error(f"bx compare: error: {e}")
         return EXIT_REFUSED
-    sources.append(("mode", mode, "inferred: " + ("targets were given" if mode == "measure" else "--run was given")))
+    sources.append(
+        ("mode", mode, "inferred: " + ("targets were given" if mode == "measure" else "no targets were given"))
+    )
     return _measure(cfg, args, policy, sources) if mode == "measure" else _read(cfg, args, policy, sources)
 
 
@@ -1017,7 +1018,7 @@ def _view_flags(args):
 def _read(cfg, args, policy, sources):
     # A read stores nothing, so its records join the run's own log when the run folder exists;
     # and a log that cannot be opened there is skipped, not refused, unless a flag named it.
-    run_dir = session.run_directory(cfg.results_dir, args.run)
+    run_dir = session.run_directory(cfg.results_dir, args.run_key)
     if (cfg := _start_logging(cfg, args, run_dir if run_dir.is_dir() else None, "compare", lenient=True)) is None:
         return EXIT_REFUSED
     _log_settings(sources)
@@ -1134,16 +1135,18 @@ def _show(doc, args, documents):
 
 def _compare(store, args, policy):
     try:
-        documents = store.documents(args.run)
+        documents = store.documents(args.run_key)
         parameter = None
         if policy["profile"] == "variants":
-            parameter = args.vary or compare_mod.infer_parameter(documents, args.run)
+            parameter = args.vary or compare_mod.infer_parameter(documents, args.run_key)
             if not args.vary:  # the choice is recorded in the document's `varying`, and said here too
                 say.info(f"varying: {parameter} (the only parameter)")
-                logger.info("%s was inferred from %d result document(s) of run %s", parameter, len(documents), args.run)
+                logger.info(
+                    "%s was inferred from %d result document(s) of run %s", parameter, len(documents), args.run_key
+                )
         doc = compare_mod.compare(
             documents,
-            run_key=args.run,
+            run_key=args.run_key,
             profile=policy["profile"],
             baseline=args.baseline,
             label=args.label,
@@ -1321,7 +1324,10 @@ def _add_target_options(parser, command):
         action="store_true",
         help="an ad hoc run, whatever the file's project says: filed as local/<hostname>",
     )
-    parser.add_argument("--run-key", help=f"default: {command}-<UTC timestamp>")
+    run_key_help = f"default: {command}-<UTC timestamp>"
+    if command == "compare":  # the read mode takes its run from the same flag
+        run_key_help = "measure mode: the new run's key (default: compare-<UTC timestamp>); read mode: the run to read"
+    parser.add_argument("--run-key", help=run_key_help)
     parser.add_argument(
         "--out",
         help="directory for orders and result files (default: RESULTS/RUN_KEY, "
@@ -1463,7 +1469,7 @@ def main(argv=None):
         action="append",
         metavar="NAME=VALUE",
         help="name this call's side of a session, such as env=numpy-2.0 (repeatable); the calls of a "
-        "session share --run-key, and bx compare --run reads the label with --label NAME. "
+        "session share --run-key, and bx compare --run-key reads the label with --label NAME. "
         "Needs --run-key and --slot",
     )
     p.add_argument(
@@ -1538,8 +1544,8 @@ def main(argv=None):
     p = sub.add_parser(
         "compare",
         parents=[options],
-        help="compare two sides: read mode (--run) or measure mode (two targets)",
-        description="Read mode compares results already measured: --run KEY --baseline VALUE. "
+        help="compare two sides: read mode (--run-key) or measure mode (two targets)",
+        description="Read mode compares results already measured: --run-key KEY --baseline VALUE. "
         "Measure mode runs two prepared targets, alternating them over "
         "--rounds rounds, delivers the results to the local store, then compares: "
         "BASELINE CONTENDER --suite NAME --rounds R, each target BUILD_DIR[:SOURCE_DIR] "
@@ -1591,7 +1597,6 @@ def main(argv=None):
         "(default: the first declared value)",
     )
     read = p.add_argument_group("read mode")
-    read.add_argument("--run", help="run key")
     read.add_argument(
         "--results", nargs="+", help="compare these result files or directories directly, without using the local store"
     )

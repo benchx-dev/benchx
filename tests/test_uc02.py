@@ -2,7 +2,7 @@
 
 The two functions are the two values of one workload parameter (#94's `params` and
 `param_names`). Each `bx bench` call runs one value as one side of a session, placed by
---run-key, --round and --slot; the comparison is `bx compare --run ... --profile variants`.
+--run-key, --round and --slot; the comparison is `bx compare --run-key ... --profile variants`.
 A value is slower on purpose, so that its effect has a sign whatever the noise.
 """
 
@@ -74,9 +74,11 @@ def loop(target, selectors, fast, rounds=3, out=False):
 
 
 def compare(capsys, *extra, baseline=BASELINE):
-    """`bx compare --run`: the exit code, the comparison document (None if not printed) and stderr."""
+    """`bx compare --run-key`: the exit code, the comparison document (None if not printed) and stderr."""
     capsys.readouterr()
-    code = cli.main(["compare", "--run", RUN, "--profile", "variants", "--baseline", baseline, "--json", *FEW, *extra])
+    code = cli.main(
+        ["compare", "--run-key", RUN, "--profile", "variants", "--baseline", baseline, "--json", *FEW, *extra]
+    )
     captured = capsys.readouterr()
     return code, (json.loads(captured.out) if captured.out.strip() else None), captured.err
 
@@ -131,7 +133,7 @@ def test_a_second_parameter_makes_one_unit_per_value_of_it(tmp, monkeypatch, cap
         {"name": "bench_truncate", "parameters": {"size": "100"}},
     ]
     assert all(u["effect"]["value"] > 0 for u in doc["units"])
-    cli.main(["compare", "--run", RUN, "--profile", "variants", "--baseline", BASELINE, "--vary", "role"])
+    cli.main(["compare", "--run-key", RUN, "--profile", "variants", "--baseline", BASELINE, "--vary", "role"])
     shown = capsys.readouterr().out
     assert "bench_truncate [size=10]" in shown and "bench_truncate [size=100]" in shown
 
@@ -289,7 +291,7 @@ def test_tables_name_the_sides_by_the_parameter_value(tree, capsys):
     capsys.readouterr()
     # --all: every row, whatever its verdict. What the tables call the sides is the point here, not the sign of
     # an effect, which rests on three timed rounds and fails to appear when a loaded machine spoils one of them.
-    code = cli.main(["compare", "--run", RUN, "--profile", "variants", "--baseline", BASELINE, "--tables", "--all"])
+    code = cli.main(["compare", "--run-key", RUN, "--profile", "variants", "--baseline", BASELINE, "--tables", "--all"])
     out = capsys.readouterr().out
     assert code == cli.EXIT_OK
     assert "role='baseline' (3 rounds):" in out and "role='variant' (3 rounds):" in out

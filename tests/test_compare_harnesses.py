@@ -41,8 +41,11 @@ MEASURE = ["A", "B", "--profile", "revisions", "--suite", "s", "--rounds", "1", 
         (MEASURE + ["--project", "p", "--no-project"], "--project or --no-project"),
         (MEASURE + ["--quantity", "wall-time,wall-time"], "twice"),
         (MEASURE + ["-e", "NOEQUALS"], "-e wants NAME=VALUE"),
-        (["--run", "k", "--profile", "revisions", "--baseline", "x", "--adapter", "pyperf"], "belongs to measure mode"),
-        (["--run", "k", "--profile", "revisions", "--baseline", "x", "-e", "A=1"], "belongs to measure mode"),
+        (
+            ["--run-key", "k", "--profile", "revisions", "--baseline", "x", "--adapter", "pyperf"],
+            "belongs to measure mode",
+        ),
+        (["--run-key", "k", "--profile", "revisions", "--baseline", "x", "-e", "A=1"], "belongs to measure mode"),
     ],
 )
 def test_flags_that_do_not_fit_are_refused(argv, message, capsys):

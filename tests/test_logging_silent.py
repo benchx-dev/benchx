@@ -148,25 +148,29 @@ def session(repo, tmp, monkeypatch):
 
 def test_compare_run_appends_the_comparison_to_the_run_folders_log(session, tmp, capsys):
     capsys.readouterr()
-    assert cli.main(["compare", "--run", "S", "--profile", "revisions", "--baseline", session]) == cli.EXIT_OK
+    assert cli.main(["compare", "--run-key", "S", "--profile", "revisions", "--baseline", session]) == cli.EXIT_OK
     out = capsys.readouterr()
     text = (tmp / "results" / "S" / "bx.log").read_text()
     reading = text[text.rindex(" INFO start: ") :]
-    assert "bx compare --run S" in reading.splitlines()[0]
+    assert "bx compare --run-key S" in reading.splitlines()[0]
     assert " INFO compared run S, profile revisions" in reading and " INFO unit " in reading
     assert reading.splitlines()[-1].endswith(" s") and " INFO end: ok (exit 0), " in reading.splitlines()[-1]
     assert not any(re.match(r"^\d{4}-\d\d-", line) for line in out.err.splitlines())  # stderr stays as it was
 
 
 def test_compare_run_without_a_run_folder_leaves_no_log(session, tmp):
-    assert cli.main(["compare", "--run", "nosuch", "--profile", "revisions", "--baseline", session]) == cli.EXIT_REFUSED
+    assert (
+        cli.main(["compare", "--run-key", "nosuch", "--profile", "revisions", "--baseline", session])
+        == cli.EXIT_REFUSED
+    )
     assert not (tmp / "results" / "nosuch").exists()
 
 
 def test_compare_run_with_no_log_appends_nothing(session, tmp):
     before = (tmp / "results" / "S" / "bx.log").read_text()
     assert (
-        cli.main(["compare", "--run", "S", "--profile", "revisions", "--baseline", session, "--no-log"]) == cli.EXIT_OK
+        cli.main(["compare", "--run-key", "S", "--profile", "revisions", "--baseline", session, "--no-log"])
+        == cli.EXIT_OK
     )
     assert (tmp / "results" / "S" / "bx.log").read_text() == before
 
@@ -176,7 +180,7 @@ def test_the_read_does_not_need_to_write_beside_it(session, tmp):
     log.chmod(0o444)
     try:
         assert (
-            cli.main(["compare", "--run", "S", "--profile", "revisions", "--baseline", session]) == cli.EXIT_OK
+            cli.main(["compare", "--run-key", "S", "--profile", "revisions", "--baseline", session]) == cli.EXIT_OK
         )  # skipped, silently
     finally:
         log.chmod(0o644)
@@ -248,7 +252,7 @@ def test_the_store_says_what_it_swept_what_it_refused_and_what_it_read(session, 
 def test_compare_tables_keeps_stdout_clean_with_the_log_on(session, capsys, extra):
     capsys.readouterr()
     assert (
-        cli.main(["compare", "--run", "S", "--profile", "revisions", "--baseline", session, *extra, "--log"])
+        cli.main(["compare", "--run-key", "S", "--profile", "revisions", "--baseline", session, *extra, "--log"])
         == cli.EXIT_OK
     )
     out = capsys.readouterr()
@@ -330,7 +334,7 @@ def test_the_tables_say_how_many_rows_they_showed_and_what_they_hid(session, tmp
         cli.main(
             [
                 "compare",
-                "--run",
+                "--run-key",
                 "S",
                 "--profile",
                 "revisions",

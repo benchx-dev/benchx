@@ -204,7 +204,9 @@ def test_measure_mode_equals_read_mode(repo, tmp, builds, capsys):
         == cli.EXIT_OK
     )
     measured = json.loads(capsys.readouterr().out)
-    assert cli.main(["compare", "--run", "cli-1", *common, "--baseline", repo["base"][:10], "--json"]) == cli.EXIT_OK
+    assert (
+        cli.main(["compare", "--run-key", "cli-1", *common, "--baseline", repo["base"][:10], "--json"]) == cli.EXIT_OK
+    )
     assert json.loads(capsys.readouterr().out) == measured
     assert measured["selector"]["name"] == "benchx/run-profile" and verdicts(measured)[QUIET] == "regressed"
     # criterion 8: the output directory, orders subdirectory and all, compares to the same document
@@ -212,7 +214,7 @@ def test_measure_mode_equals_read_mode(repo, tmp, builds, capsys):
         cli.main(
             [
                 "compare",
-                "--run",
+                "--run-key",
                 "cli-1",
                 *common,
                 "--baseline",
@@ -234,25 +236,26 @@ def test_measure_mode_equals_read_mode(repo, tmp, builds, capsys):
     "argv, message",
     [
         (["--profile", "revisions"], "give two targets"),
-        (["A", "B", "--run", "k", "--profile", "revisions"], "not both"),
         (["A", "--profile", "revisions"], "exactly two targets"),
         (["A", "B", "--profile", "revisions", "--rounds", "3", "--adapter", "pyperf"], "--suite is required"),
         (["A", "B", "--profile", "revisions", "--suite", "s", "--rounds", "3", "--baseline", "x"], "read mode"),
-        (["--run", "k", "--profile", "revisions"], "needs --baseline"),
-        (["--run", "k", "--profile", "revisions", "--baseline", "x", "--rounds", "3"], "measure mode"),
-        (["--run", "k", "--profile", "revisions", "--baseline", "x", "--vary", "role"], "--vary names the parameter"),
+        (["--run-key", "k", "--profile", "revisions"], "needs --baseline"),
+        (["--run-key", "k", "--profile", "revisions", "--baseline", "x", "--rounds", "3"], "measure mode"),
         (
-            ["--run", "k", "--profile", "environments", "--label", "e", "--baseline", "x", "--vary", "role"],
+            ["--run-key", "k", "--profile", "revisions", "--baseline", "x", "--vary", "role"],
             "--vary names the parameter",
         ),
-        (["--run", "k", "--profile", "variants", "--baseline", "x", "--label", "e"], "--label names the sides"),
-        (["--run", "k", "--profile", "variants"], "needs --baseline"),
+        (
+            ["--run-key", "k", "--profile", "environments", "--label", "e", "--baseline", "x", "--vary", "role"],
+            "--vary names the parameter",
+        ),
+        (["--run-key", "k", "--profile", "variants", "--baseline", "x", "--label", "e"], "--label names the sides"),
+        (["--run-key", "k", "--profile", "variants"], "needs --baseline"),
         (["A", "B", "--profile", "variants", "--suite", "s", "--rounds", "3"], "exactly one target for variants"),
-        (["--profile", "variants"], "give one target (measure mode) or --run KEY"),
-        (["A", "--run", "k", "--profile", "variants"], "give one target or --run, not both"),
+        (["--profile", "variants"], "give one target (measure mode) or --run-key KEY"),
         (["A", "--profile", "variants", "--results", "r"], "belongs to read mode"),
         (
-            ["--run", "k", "--profile", "variants", "--baseline", "x", "--rounds", "3"],
+            ["--run-key", "k", "--profile", "variants", "--baseline", "x", "--rounds", "3"],
             "belongs to measure mode (one target)",
         ),
         (
@@ -296,8 +299,8 @@ def test_mode_selection(argv, message, capsys):
             ],
             "working tree not found",
         ),
-        (["--run", "k", "--profile", "variants", "--baseline", "'x'"], "no results for run 'k'"),
-        (["--run", "k", "--profile", "variants", "--baseline", "'x'", "--vary", "role"], "no results for run 'k'"),
+        (["--run-key", "k", "--profile", "variants", "--baseline", "'x'"], "no results for run 'k'"),
+        (["--run-key", "k", "--profile", "variants", "--baseline", "'x'", "--vary", "role"], "no results for run 'k'"),
     ],
 )
 def test_variants_mode_selection_is_accepted(argv, message, capsys):

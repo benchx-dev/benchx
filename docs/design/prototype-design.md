@@ -20,7 +20,7 @@ bx ingest <dir|file>                     # sweep documents into the store
 bx series [--workload … --quantity …]    # list series
 bx history <series>                      # one series' points (a query)
 bx head [-n 10] [--project P] [--workload W] [--json|--table]  # the latest results, newest first
-bx compare --run KEY --profile revisions|environments|variants --baseline VALUE
+bx compare --run-key KEY --profile revisions|environments|variants --baseline VALUE
            [--label NAME] [--vary NAME] [--results DIR] [--k 3] [--min-rounds 3] [--json | --tables [--all]]
                                          # read mode: compare results already measured
 bx target describe|prepare TARGET        # a target's description (a provider's answer, or a build directory's sidecar)
@@ -69,7 +69,7 @@ names the call's side, `--round N` pairs its attempt with the other side's, and 
 position in the alternation, which the caller counts. Each call writes `orders/order-KKKK.json`. The
 flags need an explicit `--run-key` (the default is a timestamp per call, so two calls would never
 share a run), and `--label` and `--round` need `--slot` (the ingest key gets its `:slot-K` suffix only
-when a slot is set, so two sides would otherwise share a key). `bx compare --run KEY --profile
+when a slot is set, so two sides would otherwise share a key). `bx compare --run-key KEY --profile
 environments --label NAME --baseline VALUE` then compares the sides, and refuses a run whose sides do
 not alternate, have unequal attempt counts, or do not differ.
 
@@ -77,7 +77,7 @@ not alternate, have unequal attempt counts, or do not differ.
 benchmark parameter, so there is no label: each call selects one value, by a case name
 (`bx bench mod.py "bench_truncate('baseline')"`) or by `--filter` (`--filter "'baseline'"`, which
 selects that value's cases of every size), with the shared `--run-key` and its own `--round` and
-`--slot`. `bx compare --run KEY --profile variants --baseline "'baseline'" [--vary NAME]` then compares
+`--slot`. `bx compare --run-key KEY --profile variants --baseline "'baseline'" [--vary NAME]` then compares
 them, and refuses a run whose sides do not alternate. One `bx bench` call that runs both values has no
 round or slot, so it fails `alternating-slots`; the failure names this loop and measure mode as the ways
 to get an alternating run. Measure mode (§5) runs the loop in one command.
@@ -157,8 +157,9 @@ given (see `docs/benchx.md`, "The log").
 `bx compare` has two modes, chosen by its arguments. Two positional targets
 (a path read by the harness, or `@CONFIG[=SOURCE_REF]`, a call to the project's
 target provider; one target for `variants`, whose sides are two values of one
-parameter) mean measure mode; `--run` means read mode; giving
-both or neither is an error, as is a flag that belongs to the other mode
+parameter) mean measure mode, where `--run-key` names the new run; no targets and
+`--run-key` mean read mode, which reads that run; giving neither is an error, as is a
+flag that belongs to the other mode
 (`--baseline` and `--results` are read mode only, since measure mode derives
 the baseline from its first target, except that `variants` takes `--baseline`
 in measure mode too, to pick the baseline value; `--suite`, `--rounds`, `--project`,
@@ -676,14 +677,14 @@ given as `@plain` and `@hardened`.
   The two orders differ only in `target`. Measure and compare with
   `bx compare BASE_BUILD:BASE_SRC HEAD_BUILD:HEAD_SRC --profile revisions --suite … --rounds R`;
   the same run key compares again in read mode with
-  `bx compare --run KEY --profile revisions --baseline <base commit>`.
+  `bx compare --run-key KEY --profile revisions --baseline <base commit>`.
 - **Environments:** one checkout configured twice with one option changed,
   as the Arrow local story does for hardening, into `/tmp/bench-plain` and
   `/tmp/bench-hardened`. The orders differ in `target.path` and in the
   label `build: plain|hardened`. Measure and compare with
   `bx compare PLAIN_BUILD:SRC HARDENED_BUILD:SRC --profile environments --label build=plain,hardened --suite … --rounds R`;
   read mode repeats it with
-  `bx compare --run KEY --profile environments --label build --baseline plain`.
+  `bx compare --run-key KEY --profile environments --label build --baseline plain`.
 
 The demo runs the two shapes once each. Revisions run ad hoc: the orders
 name no project, and `bx compare --results` compares them through a
