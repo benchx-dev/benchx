@@ -1,4 +1,4 @@
-"""Example: one benchmark function, six cases (3 sizes x 2 array libraries).
+"""Example: one benchmark function, eight cases (4 sizes x 2 array libraries).
 
     bx bench bench_matmul.py                       # every combination
     bx bench bench_matmul.py bench_matmul          # the same, by name

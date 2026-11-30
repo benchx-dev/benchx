@@ -39,18 +39,20 @@ $ bx bench bench_matmul.py $QUICK
 ```text
 measuring bench_matmul.py on /home/br/temp/bex
 precision: 2 processes x 2 values (config: /home/br/temp/bex/benchx.conf.json)
+caveats: dirty-benchmark-tree, dirty-subject-tree
 case                              median    mean ± sd            min .. max            n  status
 --------------------------------  --------  -------------------  --------------------  -  -------
-bench_matmul [n=10, xp='numpy']   2.617 us  2.616 us ± 41.2 ns   2.578 us .. 2.653 us  4  success
-bench_matmul [n=10, xp='torch']   2.681 us  2.675 us ± 70.97 ns  2.602 us .. 2.737 us  4  success
-bench_matmul [n=50, xp='numpy']   15.45 us  15.44 us ± 27.2 ns   15.41 us .. 15.47 us  4  success
-bench_matmul [n=50, xp='torch']   6.402 us  6.424 us ± 203.4 ns  6.201 us .. 6.691 us  4  success
-bench_matmul [n=100, xp='numpy']  42.8 us   45.09 us ± 4.753 us  42.55 us .. 52.21 us  4  success
-bench_matmul [n=100, xp='torch']  15.77 us  15.8 us ± 221.6 ns   15.59 us .. 16.09 us  4  success
-bench_matmul [n=200, xp='numpy']  135.1 us  140 us ± 14.18 us    129.4 us .. 160.5 us  4  success
-bench_matmul [n=200, xp='torch']  94.48 us  94.46 us ± 1.85 us   92.8 us .. 96.09 us   4  success
+bench_matmul [n=10, xp='numpy']   2.612 us  2.647 us ± 99.43 ns  2.572 us .. 2.793 us  4  success
+bench_matmul [n=10, xp='torch']   2.784 us  2.772 us ± 103.2 ns  2.65 us .. 2.871 us   4  success
+bench_matmul [n=50, xp='numpy']   15.37 us  15.42 us ± 240.6 ns  15.22 us .. 15.71 us  4  success
+bench_matmul [n=50, xp='torch']   6.533 us  6.502 us ± 86.06 ns  6.376 us .. 6.567 us  4  success
+bench_matmul [n=100, xp='numpy']  42.39 us  42.4 us ± 214.4 ns   42.21 us .. 42.61 us  4  success
+bench_matmul [n=100, xp='torch']  15.84 us  15.89 us ± 178.2 ns  15.75 us .. 16.13 us  4  success
+bench_matmul [n=200, xp='numpy']  131.7 us  143.1 us ± 25.6 us   127.8 us .. 181.2 us  4  success
+bench_matmul [n=200, xp='torch']  95.36 us  95.49 us ± 2.644 us  93.15 us .. 98.09 us  4  success
 
-16 result(s) -> /home/br/temp/bex/out/bench-20261130T082456Z  (order sha256:6acc0eac83bd)
+16 result(s) -> /home/br/temp/bex/out/bench-20261130T094305Z  (order sha256:b414dd788b58)
+run-key: bench-20261130T094305Z
 /home/br/temp/bex/out/home/store.parquet: ingested 16, duplicate 0
 ```
 
@@ -60,7 +62,9 @@ from the benchmarking run.
 
 As usual (see the [basic tutorial](https://benchx.dev/examples/pyperf-suite/)),
 bare result files are in `out/`, and `out/home/store.parquet` is the store.
-Note that `bx` reports twice as many results as rows: each case also records `load-average`.
+Note that `bx` reports twice as many results as rows: each case also records `load-average`---
+roughly, the *load average* is how many processes were running or waiting for a CPU over at the start of the benchmark
+run. A value well above the CPU core count means the machine was busy, so the timings may be noisy.
 
 
 ### Choosing cases
@@ -99,17 +103,18 @@ $ bx head
 ```
 
 ```text
-/home/ev-br/proj/quansight/benchx/examples/matmul-params/out/home/store.parquet: 12 result(s); latest 10, newest first
-   11  2026-11-26 18:10:17  bench-20261126T180958Z  bench_matmul  load-average  success  14.72 1        3c940c24e7  local/qgpu3
-   10  2026-11-26 18:10:17  bench-20261126T180958Z  bench_matmul  wall-time     success  2.80957e-05 s  3c940c24e7  local/qgpu3
-    9  2026-11-26 18:10:16  bench-20261126T180958Z  bench_matmul  load-average  success  13.91 1        3c940c24e7  local/qgpu3
-    8  2026-11-26 18:10:16  bench-20261126T180958Z  bench_matmul  wall-time     success  4.42941e-05 s  3c940c24e7  local/qgpu3
-    7  2026-11-26 18:10:03  bench-20261126T180958Z  bench_matmul  load-average  success  0.35 1         3c940c24e7  local/qgpu3
-    6  2026-11-26 18:10:03  bench-20261126T180958Z  bench_matmul  wall-time     success  0.000446515 s  3c940c24e7  local/qgpu3
-    5  2026-11-26 18:10:03  bench-20261126T180958Z  bench_matmul  load-average  success  0.35 1         3c940c24e7  local/qgpu3
-    4  2026-11-26 18:10:03  bench-20261126T180958Z  bench_matmul  wall-time     success  1.05347e-05 s  3c940c24e7  local/qgpu3
-    3  2026-11-26 18:09:59  bench-20261126T180958Z  bench_matmul  load-average  success  0.29 1         3c940c24e7  local/qgpu3
-    2  2026-11-26 18:09:59  bench-20261126T180958Z  bench_matmul  wall-time     success  2.14621e-06 s  3c940c24e7  local/qgpu3
+/home/br/temp/bex/out/home/store.parquet: 16 result(s); latest 10, newest first
+  row  started              run-key                 workload      quantity      status                                               median         revision    project
+   15  2026-11-30 10:09:35  bench-20261130T100917Z  bench_matmul  load-average  success                                              0.7            directory-  local/gonzales
+   14  2026-11-30 10:09:35  bench-20261130T100917Z  bench_matmul  wall-time     success  [dirty-subject-tree, dirty-benchmark-tree]  9.68303e-05 s  directory-  local/gonzales
+   13  2026-11-30 10:09:34  bench-20261130T100917Z  bench_matmul  load-average  success                                              0.7            directory-  local/gonzales
+   12  2026-11-30 10:09:34  bench-20261130T100917Z  bench_matmul  wall-time     success  [dirty-subject-tree, dirty-benchmark-tree]  0.000140487 s  directory-  local/gonzales
+   11  2026-11-30 10:09:29  bench-20261130T100917Z  bench_matmul  load-average  success                                              0.68           directory-  local/gonzales
+   10  2026-11-30 10:09:29  bench-20261130T100917Z  bench_matmul  wall-time     success  [dirty-subject-tree, dirty-benchmark-tree]  1.57617e-05 s  directory-  local/gonzales
+    9  2026-11-30 10:09:28  bench-20261130T100917Z  bench_matmul  load-average  success                                              0.68           directory-  local/gonzales
+    8  2026-11-30 10:09:28  bench-20261130T100917Z  bench_matmul  wall-time     success  [dirty-subject-tree, dirty-benchmark-tree]  4.2506e-05 s   directory-  local/gonzales
+    7  2026-11-30 10:09:23  bench-20261130T100917Z  bench_matmul  load-average  success                                              0.65           directory-  local/gonzales
+    6  2026-11-30 10:09:23  bench-20261130T100917Z  bench_matmul  wall-time     success  [dirty-subject-tree, dirty-benchmark-tree]  6.44393e-06 s  directory-  local/gonzales
 ```
 
 The *run key* is listed in the fourth column of the output.
@@ -179,23 +184,24 @@ round 4/5 xp='torch': 8 result(s)
 round 4/5 xp='numpy': 8 result(s)
 round 5/5 xp='numpy': 8 result(s)
 round 5/5 xp='torch': 8 result(s)
-run compare-20261130T084946Z  profile variants  baseline 'numpy'  contender 'torch'  [local-only]
-  caveats: baseline: dirty-benchmark-tree, baseline: dirty-subject-tree, contender: dirty-benchmark-tree, contender: dirty-subject-tree
+run-key compare-20261130T095855Z  profile variants  baseline 'numpy'  contender 'torch'  [local-only]
+  caveats: baseline: dirty-benchmark-tree, dirty-subject-tree
+           contender: dirty-benchmark-tree, dirty-subject-tree
 
-IMPROVED (2)
-  bench_matmul [n=50]              wall-time  effect  -61.85%  noise   1.26%  rounds=5
-  bench_matmul [n=100]             wall-time  effect  -65.60%  noise   1.51%  rounds=5
+IMPROVED (3)
+  bench_matmul [n=50]              wall-time  effect  -62.84%  noise   1.15%  rounds=5
+  bench_matmul [n=100]             wall-time  effect  -62.84%  noise   4.98%  rounds=5
+  bench_matmul [n=200]             wall-time  effect  -38.61%  noise   3.37%  rounds=5
 
-NO CHANGE DETECTED (2)
-  bench_matmul [n=10]              wall-time  effect   +1.48%  noise   2.42%  rounds=5
-  bench_matmul [n=200]             wall-time  effect  -23.74%  noise   7.63%  rounds=5
+NO CHANGE DETECTED (1)
+  bench_matmul [n=10]              wall-time  effect   -1.37%  noise   4.04%  rounds=5
 ```
 
 The result is one unit per size, with numpy as the *baseline* and torch as the *contender*: the effect is
 torch's median time relative to numpy's, so `REGRESSED` means torch took longer, and the noise is taken
 across the five rounds. The units are grouped by verdict.
 
-On one specific laptop, the report was that `torch` is slower than `numpy` at N=10 and N=50, and is much faster at N=100. 
+On one specific laptop, the report was that `torch` is on par with `numpy` at N=10 and is faster for larger N.
 In general, for our quick-and-dirty setting, `$QUICK`, results are expected to show fairly wild variations or even be borderline
 noise. A real comparison will need to use at least the default settings or actually larger number of rounds and values.
 
@@ -219,45 +225,46 @@ $ bx compare --run $RUN --profile variants --vary xp --baseline "'numpy'" --tabl
 
 ```text
 bx compare --run $RUN --profile variants --vary xp --baseline "'numpy'" --tables --all
-run compare-20261130T084946Z  profile variants  baseline 'numpy'  contender 'torch'  [local-only]
-  caveats: baseline: dirty-benchmark-tree, baseline: dirty-subject-tree, contender: dirty-benchmark-tree, contender: dirty-subject-tree
+run-key compare-20261130T095855Z  profile variants  baseline 'numpy'  contender 'torch'  [local-only]
+  caveats: baseline: dirty-benchmark-tree, dirty-subject-tree
+           contender: dirty-benchmark-tree, dirty-subject-tree
 
-IMPROVED (2)
-  bench_matmul [n=50]              wall-time  effect  -61.85%  noise   1.26%  rounds=5
-  bench_matmul [n=100]             wall-time  effect  -65.60%  noise   1.51%  rounds=5
+IMPROVED (3)
+  bench_matmul [n=50]              wall-time  effect  -62.84%  noise   1.15%  rounds=5
+  bench_matmul [n=100]             wall-time  effect  -62.84%  noise   4.98%  rounds=5
+  bench_matmul [n=200]             wall-time  effect  -38.61%  noise   3.37%  rounds=5
 
-NO CHANGE DETECTED (2)
-  bench_matmul [n=10]              wall-time  effect   +1.48%  noise   2.42%  rounds=5
-  bench_matmul [n=200]             wall-time  effect  -23.74%  noise   7.63%  rounds=5
+NO CHANGE DETECTED (1)
+  bench_matmul [n=10]              wall-time  effect   -1.37%  noise   4.04%  rounds=5
 
 For local/gonzales xp='numpy' [dirty tree] (5 rounds):
 bench_matmul  ok
   ===== ============
     n               
   ----- ------------
-    10   2.71±0.2μs 
-    50    16.7±1μs  
-   100    46.3±5μs  
-   200    148±20μs  
+    10   2.95±0.2μs 
+    50    17.1±2μs  
+   100    48.9±5μs  
+   200    157±20μs  
   ===== ============
 
 For local/gonzales xp='torch' [dirty tree] (5 rounds):
 bench_matmul  ok
-  ===== =============
-    n                
-  ----- -------------
-    10   2.81±0.04μs 
-    50   6.45±0.07μs 
-   100    16.1±0.3μs 
-   200    100.0±30μs 
-  ===== =============
+  ===== ============
+    n               
+  ----- ------------
+    10   2.84±0.1μs 
+    50   6.53±0.2μs 
+   100    16.3±4μs  
+   200    96.0±2μs  
+  ===== ============
 
 | Change   | Before ['numpy']   | After ['torch']   |   Ratio |   Noise | Verdict            | Benchmark (Parameter)   |
 |----------|--------------------|-------------------|---------|---------|--------------------|-------------------------|
-|          | 2.71±0.2μs         | 2.81±0.04μs       |    1.03 |   2.42% | no change detected | bench_matmul(10)        |
-| -        | 16.7±1μs           | 6.45±0.07μs       |    0.39 |   1.26% | improved           | bench_matmul(50)        |
-| -        | 46.3±5μs           | 16.1±0.3μs        |    0.35 |   1.51% | improved           | bench_matmul(100)       |
-|          | 148±20μs           | 100.0±30μs        |    0.67 |   7.63% | no change detected | bench_matmul(200)       |
+|          | 2.95±0.2μs         | 2.84±0.1μs        |    0.96 |   4.04% | no change detected | bench_matmul(10)        |
+| -        | 17.1±2μs           | 6.53±0.2μs        |    0.38 |   1.15% | improved           | bench_matmul(50)        |
+| -        | 48.9±5μs           | 16.3±4μs          |    0.33 |   4.98% | improved           | bench_matmul(100)       |
+| -        | 157±20μs           | 96.0±2μs          |    0.61 |   3.37% | improved           | bench_matmul(200)       |
 ```
 
 which first repeats the same information it gave without `--tables`, and then emits
@@ -270,7 +277,7 @@ Above we used `bx compare` in the so-called *measure mode*, where it ran the ben
 manual, way is to run a loop over `bx bench` calls and then invoke `bx compare` in the *read mode*, as before.
 
 For the first step, we need to handle alternating the sides manually: Each call runs one library,
-with `--filter`, as one side of a session; we also need to specify the same run key for all calls,
+with `--filter`, as one side of the session; we also need to specify the same run key for all calls,
 via the `--run-key` argument.
 
 The previous `bx compare` call sequence used the `--rounds` argument to arrange the individual calls into
