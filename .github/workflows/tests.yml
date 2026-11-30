@@ -135,10 +135,10 @@ jobs:
           uv pip install "$(ls "$GITHUB_WORKSPACE"/dist/*.whl)[parquet,test]"
           python -m pytest --pyargs benchx -ra
 
-  # Line and branch coverage of the suite (#87), as a starting point for finding dead code:
-  # the table is in the job summary, the HTML report in the coverage-html artifact. Nothing
-  # fails on the number. pyproject.toml ([tool.coverage]) says what is measured, and why a
-  # few files look less covered than they are.
+  # Line and branch coverage of the suite (#87, #157): the table is in the job summary, the
+  # HTML report in the coverage-html artifact, and `coverage report` enforces `fail_under`
+  # from pyproject.toml ([tool.coverage]). pyproject.toml also notes why a few worker files
+  # look less covered than they are.
   coverage:
     name: coverage / py3.13
     runs-on: ubuntu-latest
@@ -159,16 +159,17 @@ jobs:
       - name: Run tests under coverage
         run: uv run --extra parquet --extra test --with coverage --python 3.13 coverage run -m pytest tests -ra
 
-      - name: Report
+      - name: Write coverage summary and HTML report
         if: always()
         run: |
-          uv run --extra parquet --extra test --with coverage --python 3.13 coverage report
-          {
-            echo "## Coverage"
-            echo
-            uv run --extra parquet --extra test --with coverage --python 3.13 coverage report --format=markdown
-          } >> "$GITHUB_STEP_SUMMARY"
-          uv run --extra parquet --extra test --with coverage --python 3.13 coverage html
+          if [ -f .coverage ]; then
+            {
+              echo "## Coverage"
+              echo
+              uv run --extra parquet --extra test --with coverage --python 3.13 coverage report --format=markdown --fail-under=0
+            } >> "$GITHUB_STEP_SUMMARY"
+            uv run --extra parquet --extra test --with coverage --python 3.13 coverage html
+          fi
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
@@ -177,3 +178,6 @@ jobs:
           path: htmlcov/
           if-no-files-found: warn
           retention-days: 14
+
+      - name: Enforce coverage threshold
+        run: uv run --extra parquet --extra test --with coverage --python 3.13 coverage report
