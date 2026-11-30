@@ -253,7 +253,7 @@ def test_revisions_labels_a_dirty_side_local_only(repo, tmp):
     assert {"contender: dirty-subject-tree", "contender: dirty-benchmark-tree"} <= caveats
     assert not any(c.startswith("baseline:") for c in caveats)  # the clean side is not named
     shown = compare.render(doc)
-    assert "[local-only]" in shown and "contender: dirty-subject-tree" in shown
+    assert "[local-only]" in shown and "contender: dirty-benchmark-tree, dirty-subject-tree" in shown
 
 
 @requires_pyarrow

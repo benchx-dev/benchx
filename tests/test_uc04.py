@@ -139,7 +139,9 @@ def test_a_failed_check_is_shown_in_the_comparison_and_changes_nothing_else(tree
     capsys.readouterr()
     code, out = compare(capsys)
     assert code == cli.EXIT_OK
-    caveats = next(line for line in out.splitlines() if line.strip().startswith("caveats:"))
+    lines = out.splitlines()
+    first = next(i for i, line in enumerate(lines) if line.strip().startswith("caveats:"))
+    caveats = "\n".join(lines[first : first + 2])  # a line a side
     assert "contender: collector-mismatch" in caveats  # beside any dirty-tree caveats the fixture tree earns
     assert "baseline: collector-mismatch" not in out
     assert "failed invariants" not in out and "bench_a" in out

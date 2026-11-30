@@ -396,7 +396,7 @@ def render(doc: dict) -> str:
     params, sides = doc["selector"]["params"], doc.get("sides", {})
     if sides and "run_key" in params and "profile" in params:
         header = (
-            f"run {params['run_key']}  profile {params['profile']}  "
+            f"run-key {params['run_key']}  profile {params['profile']}  "
             f"baseline {str(sides['baseline'])[:12]}  contender {str(sides.get('contender'))[:12]}"
         )
     else:  # another selector, such as one with sides of its own (reference and target)
@@ -420,8 +420,13 @@ def render(doc: dict) -> str:
         shown = ", ".join(dotted(p) for p in differs[:6])
         lines.append(f"  differs: {shown}" + (f" (+{len(differs) - 6} more)" if len(differs) > 6 else ""))
     caveats = sorted({c for u in doc["units"] for c in u.get("caveats", [])})
-    if caveats:
-        lines.append(f"  caveats: {', '.join(caveats)}")
+    if caveats:  # one line a side (`baseline: a, b`), the labels in one column; a caveat of no side comes after
+        by_side = {}
+        for caveat in caveats:
+            side, colon, what = caveat.partition(": ")
+            by_side.setdefault(side if colon else "", []).append(what if colon else caveat)
+        rows = [f"{side}: {', '.join(what)}" if side else ", ".join(what) for side, what in by_side.items()]
+        lines += [("  caveats: " if i == 0 else " " * 11) + row for i, row in enumerate(rows)]
     for section in (
         "regressed",
         "improved",
