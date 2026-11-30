@@ -787,9 +787,8 @@ def cmd_series(args):
         logger.info("no series%s", " matches the filter" if args.workload or args.quantity else " in the store")
     for s in listed:
         estimator = json.loads(s["estimator"])["method_version"]
-        print(
-            f"{s['fingerprint'][:12]}  {s['project']}  {s['workload']}  {s['quantity']} [{s['unit']}]  est={estimator}"
-        )
+        unit = "" if s["unit"] == "1" else f" [{s['unit']}]"  # a dimensionless quantity has no unit to write
+        print(f"{s['fingerprint'][:12]}  {s['project']}  {s['workload']}  {s['quantity']}{unit}  est={estimator}")
     return EXIT_OK
 
 
@@ -856,7 +855,8 @@ def cmd_head(args):
         return EXIT_OK
     cells = []
     for r in rows:
-        median = f"{r['median']:.6g} {r['unit']}" if r["median"] is not None else "-"
+        unit = "" if r["unit"] == "1" else f" {r['unit']}"  # a dimensionless quantity has no unit to write
+        median = f"{r['median']:.6g}{unit}" if r["median"] is not None else "-"
         started = r["started_at"].strftime("%Y-%m-%d %H:%M:%S")
         labels = f"  {r['labels']}" if r["labels"] else ""
         codes = warning_codes(json.loads(r["document"]))  # such as dirty-subject-tree, as `--table` shows them

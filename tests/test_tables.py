@@ -50,6 +50,8 @@ def evaluate(docs):
         (90.0, 3.0, "s", "1.50±0.05m"),
         (0.0, None, "s", "0s"),
         (1500.0, 20.0, "B", "1500±20 B"),
+        (2.5, None, "1", "2.5"),  # a dimensionless quantity has no unit to write
+        (2.5, 0.1, "1", "2.5±0.1"),
         (None, None, "s", "n/a"),
     ],
 )

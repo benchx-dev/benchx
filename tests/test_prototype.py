@@ -340,6 +340,8 @@ def test_head_and_history_show_the_dirty_warnings(repo, tmp, capsys):
     assert any(marker in row for row in rows) and any(marker not in row for row in rows)
     names = ["row", "started", "run-key", "workload", "quantity", "status", "median", "revision", "project"]
     assert header.split() == names and header.index("run-key") == rows[0].index("listed")  # over its column
+    loads = [row.split() for row in rows if "load-average" in row]  # dimensionless: the median has no unit
+    assert loads and all(cells[-4] == "success" for cells in loads)
     series = [
         x for x in store.series(workload=QUIET, quantity="wall-time") if json.loads(x["estimator"]) == identity.MEDIAN
     ]
