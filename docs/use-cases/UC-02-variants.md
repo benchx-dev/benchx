@@ -138,13 +138,19 @@ $ bx compare . --profile variants --suite mod.py --adapter pyperf \
 ```
 
 ```python hidden
+from benchx.store import Store
+
 doc = json.loads(LAST_STDOUT)
 assert doc["failed_invariants"] == []
 assert (doc["sides"]["baseline"], doc["sides"]["contender"]) == ("'variant'", "'baseline'")
 assert doc["units"][0]["effect"]["value"] < 0
+slot0 = [
+    d
+    for d in Store(Path("store.parquet")).documents("uc02")
+    if d["measurement"].get("kind", "measurand") == "measurand" and d["procedure"]["slot"] == 0
+]
+assert slot0 and slot0[0]["coordinates"]["workload"]["parameters"] == {"role": "'variant'"}
 ```
-
-#### Unquoted and unknown `--baseline` values are refused
 
 ```python hidden
 fx.new_repo(SCRATCH, "uc02-unquoted", {"mod.py": fx.ONE_PARAMETER})

@@ -43,7 +43,7 @@ time, and the chance of shipping a regression.
 import json
 import sys
 
-from benchx import core
+from benchx import compare, core
 
 sys.path.insert(0, str(REPO_ROOT / "tools"))
 import uc_fixtures as fx
@@ -67,6 +67,7 @@ $ bx compare build-base build-head \
 doc = json.loads(LAST_STDOUT)
 assert core.check(doc, "comparison-document") == []
 assert doc["failed_invariants"] == [] and doc["local_only"] is False
+assert "local-only" not in LAST_STDERR
 matching = [u for u in doc["units"] if u["workload"]["name"] == "BM_Quiet/1024"]
 assert len(matching) == 1 and matching[0]["verdict"] == "regressed"
 ```
@@ -88,6 +89,14 @@ $ bx compare build-base build-head \
 doc = json.loads(LAST_STDOUT)
 assert core.check(doc, "comparison-document") == []
 assert doc["failed_invariants"] == [] and doc["local_only"] is True
+dirty_lines = [line for line in LAST_STDERR.splitlines() if "local-only" in line]
+assert len(dirty_lines) == 1 and "contender tree" in dirty_lines[0] and "is dirty" in dirty_lines[0]
+assert LAST_STDERR.index(dirty_lines[0]) < LAST_STDERR.index("round 1/4")
+caveats = {c for u in doc["units"] for c in u.get("caveats", [])}
+assert {"contender: dirty-subject-tree", "contender: dirty-benchmark-tree"} <= caveats
+assert not any(c.startswith("baseline:") for c in caveats)
+shown = compare.render(doc)
+assert "[local-only]" in shown and "contender: dirty-subject-tree" in shown
 ```
 
 ### 5. Study design
