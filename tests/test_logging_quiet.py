@@ -61,7 +61,8 @@ def test_q_leaves_the_failures_and_the_result_line_and_no_table(build, capsys):
     assert HEADER not in out and "" not in lines  # no table, and no spacing between what is left
     assert lines[0] == "not measured (2)" and lines[1].startswith("  BM_Broken: ")
     assert lines[2].startswith("  BM_Skipped: ")
-    assert re.fullmatch(r"\d+ result\(s\) -> \S+  \(order sha256:\w+\)", lines[3]) and len(lines) == 4
+    assert re.fullmatch(r"\d+ result\(s\) -> \S+  \(order sha256:\w+\)", lines[3]) and lines[4] == "run-key: r1"
+    assert len(lines) == 5
     assert re.fullmatch(START + "\n", err)  # on stderr, the start line: not the progress line or the ingest line
 
 
@@ -80,8 +81,8 @@ def test_qq_on_a_run_that_succeeded_is_silent(clean, capsys):
 def test_q_on_a_run_that_succeeded_is_a_start_line_and_a_result_line(clean, capsys):
     code, out, err = bench(clean, capsys, "-q", *POSITION)
     lines = out.splitlines()
-    assert code == cli.EXIT_OK and re.fullmatch(START + "\n", err) and len(lines) == 1
-    assert "result(s) ->" in lines[0]
+    assert code == cli.EXIT_OK and re.fullmatch(START + "\n", err) and len(lines) == 2
+    assert "result(s) ->" in lines[0] and lines[1] == "run-key: r1"
 
 
 def test_the_start_line_says_where_a_call_sits_and_what_it_measures(clean, capsys):

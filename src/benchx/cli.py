@@ -649,7 +649,10 @@ def cmd_bench(args):
     rows = bench_mod.summarize(summary["files"])
     say.out(bench_mod.render(rows), log.TABLE)
     _report_unmeasured(rows)
-    say.out(f"\n{summary['results']} result(s) -> {summary['out']}  (order {summary['order'][:19]})", log.SUMMARY)
+    say.out(
+        f"\n{summary['results']} result(s) -> {summary['out']}  (order {summary['order'][:19]})\nrun-key: {run_key}",
+        log.SUMMARY,
+    )
     if store is None:
         logger.info("ingest skipped (--no-ingest): the results are files only")
         return EXIT_OK

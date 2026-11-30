@@ -138,7 +138,7 @@ it measures and where it sits (`measuring np_mean.py on @numpy (round 1/5, slot 
 with one naming the order; `-q` keeps it, `-qq` does not. What `bx bench` and `bx run` report on
 stdout when they finish, the table of results, the cases that were not measured and the result
 line, is in the log as well, a line a record, and `-q` and `-qq` hide it by tiers: `-q` leaves
-the not-measured section and the result line (`N result(s) -> DIR`), `-qq` only the
+the not-measured section and the result line (`N result(s) -> DIR`, then `run-key: KEY`), `-qq` only the
 not-measured section (a failed case does not change the exit status, so it must not vanish; a case that failed
 without a message is counted on a line that both keep, and a case the harness skipped is expected, so what it
 said goes with the table). A
