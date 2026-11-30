@@ -336,8 +336,10 @@ def test_head_and_history_show_the_dirty_warnings(repo, tmp, capsys):
     assert cli.main(["head", "--table"]) == cli.EXIT_OK
     assert marker in capsys.readouterr().out
     assert cli.main(["head", "-n", "50"]) == cli.EXIT_OK
-    rows = capsys.readouterr().out.splitlines()[1:]
+    header, *rows = capsys.readouterr().out.splitlines()[1:]
     assert any(marker in row for row in rows) and any(marker not in row for row in rows)
+    names = ["row", "started", "run-key", "workload", "quantity", "status", "median", "revision", "project"]
+    assert header.split() == names and header.index("run-key") == rows[0].index("listed")  # over its column
     series = [
         x for x in store.series(workload=QUIET, quantity="wall-time") if json.loads(x["estimator"]) == identity.MEDIAN
     ]

@@ -121,7 +121,7 @@ Next, we supply the following parameters to `bx compare`:
 Taking it all together, we run
 
 ```bash
-$ RUN=$(bx head -n 1 | awk 'NR==2 {print $4}')
+$ RUN=$(bx head -n 1 | awk 'NR==3 {print $4}')
 $ bx compare --profile variants --run $RUN --vary xp --baseline "'numpy'"
 ```
 
@@ -199,7 +199,7 @@ compare, and also we tell it which side is the baseline, `--baseline "'numpy'"`
 Taking it all together,
 
 ```bash
-$ RUN=$(bx head -n 1 | awk 'NR==2 {print $4}') 
+$ RUN=$(bx head -n 1 | awk 'NR==3 {print $4}') 
 $ bx compare --run $RUN --profile variants --vary xp --baseline "'numpy'" --tables --all
 ```
 

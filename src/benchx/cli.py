@@ -874,6 +874,9 @@ def cmd_head(args):
                 f"{r['project']}{labels}",
             )
         )
+    if cells:  # the names of the columns above them, `row` right-aligned as its numbers are
+        names = ("started", "run-key", "workload", "quantity", "status", "median", "revision", "project")
+        cells.insert(0, (f"{'row':>5}", *names))
     widths = [max([len(cell[i]) for cell in cells], default=0) for i in range(len(cells[0]))] if cells else []
     for cell in cells:
         print("  ".join(text.ljust(width) for text, width in zip(cell, widths)).rstrip())
