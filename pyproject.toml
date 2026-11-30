@@ -63,6 +63,16 @@ branch = true
 [tool.coverage.report]
 skip_covered = true
 sort = "cover"
+show_missing = true
+# Ratchet upward as coverage gaps are closed (#157); target is 100.
+fail_under = 93
+exclude_also = [
+    "if TYPE_CHECKING:",
+    "if __name__ == .__main__.:",
+    "@(abc\\.)?abstractmethod",
+    "raise NotImplementedError",
+    "assert_never\\(",
+]
 
 [tool.ruff]
 target-version = "py311"
@@ -70,7 +80,25 @@ line-length = 120
 src = ["src", "tests"]
 
 [tool.ruff.lint]
-select = ["E", "F", "W", "I", "UP", "B"]
+select = [
+    "E",    # pycodestyle errors
+    "F",    # pyflakes
+    "W",    # pycodestyle warnings
+    "I",    # isort
+    "UP",   # pyupgrade
+    "B",    # flake8-bugbear
+    "DTZ",  # flake8-datetimez
+    "FA",   # flake8-future-annotations
+    "FLY",  # flynt
+    "G",    # flake8-logging-format
+    "LOG",  # flake8-logging
+    "PGH",  # pygrep-hooks
+    "RSE",  # flake8-raise
+    "SLOT", # flake8-slots
+    "T10",  # flake8-debugger
+    "T20",  # flake8-print
+    "YTT",  # flake8-2020
+]
 ignore = [
     "E501",  # line length is enforced by `ruff format`
     "E741",  # short variable names like `l` in comprehensions
@@ -78,4 +106,7 @@ ignore = [
 ]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/**/*.py" = ["E402"]  # imports after pytest.importorskip()
+"src/benchx/cli.py" = ["T20"]                  # CLI output
+"src/benchx/adapters/asv_runtime.py" = ["T20"] # standalone worker prints JSON to stdout
+"tests/**/*.py" = ["E402", "T20"]              # imports after pytest.importorskip(); test helpers
+"tools/**/*.py" = ["T20"]                      # CLI scripts
