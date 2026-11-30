@@ -225,7 +225,7 @@ def test_missing_format_checker_in_custom_schemas_is_refused(tmp_path, adhoc, mo
             cli.main(
                 [
                     "compare",
-                    "--run",
+                    "--run-key",
                     adhoc["provenance"]["run_key"],
                     "--profile",
                     "revisions",

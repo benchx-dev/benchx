@@ -75,7 +75,7 @@ bx compare BASE/MODULE.py HEAD/MODULE.py --profile revisions|environments --roun
 bx compare MODULE.py --profile variants --rounds R [--vary NAME] [...]
 
 # read mode: compare results already measured
-bx compare --run KEY --profile revisions|environments|variants --baseline VALUE
+bx compare --run-key KEY --profile revisions|environments|variants --baseline VALUE
            [--label NAME] [--vary NAME] [--results DIR] [--k 3] [--json | --tables [--all]]
 
 # low-level command: run a handwritten work oreder
@@ -158,7 +158,8 @@ printed. It does not claim to hide secrets: like `workorder-….json` in the sam
 contain them, and a results folder that is archived or shared carries it.** It never holds the environment `bx` inherited, only names of variables, with one exception: the variables benchx itself reads (`BENCHX_HOME`, `BENCHX_VERBOSE`, `BENCHX_LOG_LEVEL`, `BENCHX_HARNESS_VERBOSITY`, `BENCHX_SETUP_FILE`, `BENCHX_ENV_ALLOWLIST`, `BENCHX_SCHEMAS`) are logged with their values, since they are settings someone typed for benchx and decide what it does.
 
 Each target is `BUILD_DIR[:SOURCE_DIR]` or `@CONFIG[=SOURCE_REF]`. Two targets (one for
-`--profile variants`) select measure mode and `--run` selects read mode; mixing them is an error.
+`--profile variants`) select measure mode, where `--run-key` names the new run; with no targets,
+`--run-key` names the run to read: read mode.
 
 `@CONFIG` asks the project's **target provider**, the command named by `provider.command`
 in `benchx.conf.json` (it runs with the project root as its working directory). The provider speaks the contract of
@@ -210,7 +211,7 @@ order, so `bx run results/KEY/orders/order.json` replays any bench run.
 
 Environments that cannot share a process, such as two venvs with different numpy versions, are
 measured by separate `bx bench` calls that share a `--run-key`; `--label NAME=VALUE`, `--round R[/N]`
-and `--slot K` place each call in the session (`--round 2/5` also says the session has 5 rounds, numbered 0 to 4, which the start line shows), and `bx compare --run KEY --profile environments
+and `--slot K` place each call in the session (`--round 2/5` also says the session has 5 rounds, numbered 0 to 4, which the start line shows), and `bx compare --run-key KEY --profile environments
 --label NAME --baseline VALUE` compares the sides ([UC-04](https://benchx.dev/use-cases/UC-04-cross-env/)).
 `examples/numpy-venvs` in [benchx_examples](https://github.com/benchx-dev/benchx_examples)
 is the worked example, with a shell script that drives it.
@@ -244,7 +245,7 @@ narrows the benchmarks. A benchmark without the parameter runs on neither side, 
 attempt on either side makes its unit indeterminate (`side-failed`). The verdict is the
 comparator's noise-aware one; there is no tolerance flag yet. As for UC-04, the loop can be the
 caller's: one `bx bench` call per value (a case name such as `"bench_truncate('baseline')"`, or
-`--filter "'baseline'"`) with `--run-key`, `--round` and `--slot`, then `bx compare --run KEY
+`--filter "'baseline'"`) with `--run-key`, `--round` and `--slot`, then `bx compare --run-key KEY
 --profile variants --baseline "'baseline'"`. One `bx bench` call that runs both values is not an
 alternating run, and the comparison says so.
 
@@ -332,7 +333,7 @@ outside the checkout is identified by one file): put it inside the checkout.
   directories must already exist. For `variants` it has one target: it lists
   the cases once, splits them by the two values of one parameter, and writes
   one order per value and round.
-- **The comparator** (`bx compare --run`) runs in run mode for the `revisions`,
+- **The comparator** (`bx compare --run-key`) runs in run mode for the `revisions`,
   `environments` and `variants` profiles, each a projection built in code from the identity
   policy (`benchx/compare.py`): the axis tells the sides apart, everything the
   policy matches must agree, and it checks the profile's invariants (`revisions` also

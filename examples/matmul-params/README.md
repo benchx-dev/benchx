@@ -131,7 +131,7 @@ Taking it all together, we run
 
 ```bash
 $ RUN=$(bx head -n 1 | awk 'NR==3 {print $4}')
-$ bx compare --profile variants --run $RUN --vary xp --baseline "'numpy'"
+$ bx compare --profile variants --run-key $RUN --vary xp --baseline "'numpy'"
 ```
 
 ```text
@@ -220,11 +220,11 @@ Taking it all together,
 
 ```bash
 $ RUN=$(bx head -n 1 | awk 'NR==3 {print $4}') 
-$ bx compare --run $RUN --profile variants --vary xp --baseline "'numpy'" --tables --all
+$ bx compare --run-key $RUN --profile variants --vary xp --baseline "'numpy'" --tables --all
 ```
 
 ```text
-bx compare --run $RUN --profile variants --vary xp --baseline "'numpy'" --tables --all
+bx compare --run-key $RUN --profile variants --vary xp --baseline "'numpy'" --tables --all
 run-key compare-20261130T095855Z  profile variants  baseline 'numpy'  contender 'torch'  [local-only]
   caveats: baseline: dirty-benchmark-tree, dirty-subject-tree
            contender: dirty-benchmark-tree, dirty-subject-tree
@@ -295,10 +295,10 @@ done
 ```
 
 The output (not shown) will be somewhat noisy because every `bx bench` call prints out its measurements.
-Once the data is computed, we run the comparison in the run mode by specifying the `--run RUN_KEY` 
+Once the data is computed, we run the comparison in the read mode by specifying the `--run-key RUN_KEY` 
 
 ```
-$ bx compare --run mm --profile variants --vary xp --baseline "'numpy'"
+$ bx compare --run-key mm --profile variants --vary xp --baseline "'numpy'"
 ```
 
 The resulting output will be the same as the measure mode comparison (since we used quick-and-dirty settings,
@@ -314,6 +314,6 @@ Why would one use the second variant over the measurement mode, as it looks to b
 For the *variants* comparison it is indeed unnecessary. However, `benchx` supports several other *comparison profiles*:
 `revisions` (where you run comparisons across the history of a project) and `environments` (where you hand
 `bx compare` two prepared virtual environments). These kinds of tasks involve building the project or activating
-environments---and `benchx` does not do either. This is where the run mode comparisons come in handy. See the
+environments---and `benchx` does not do either. This is where the read mode comparisons come in handy. See the
 [`pandas-asv` worked example](https://github.com/benchx-dev/benchx_examples/tree/main/examples/pandas-asv) for an
 end-to-end demo.

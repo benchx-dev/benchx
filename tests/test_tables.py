@@ -261,7 +261,9 @@ def test_tables_after_a_measure_mode_comparison_and_the_same_in_read_mode(repo, 
     assert measured.index("REGRESSED") < measured.index(f"commit {repo['base'][:8]}") < measured.index("| Change")
     assert f"commit {repo['head'][:8]} (5 rounds):" in measured and "BM_Quiet/1024" in measured
     assert "| + " in measured and f"Before [{repo['base'][:8]}]" in measured
-    assert cli.main(["compare", "--run", "t-1", *common, "--baseline", repo["base"][:10], "--tables"]) == cli.EXIT_OK
+    assert (
+        cli.main(["compare", "--run-key", "t-1", *common, "--baseline", repo["base"][:10], "--tables"]) == cli.EXIT_OK
+    )
     assert capsys.readouterr().out == measured
 
 
@@ -291,8 +293,11 @@ def test_without_tables_the_output_is_what_it_was(repo, tmp, builds, capsys):
 @pytest.mark.parametrize(
     "argv, message",
     [
-        (["--run", "k", "--profile", "revisions", "--baseline", "x", "--tables", "--json"], "--tables is a text view"),
-        (["--run", "k", "--profile", "revisions", "--baseline", "x", "--all"], "--all goes with --tables"),
+        (
+            ["--run-key", "k", "--profile", "revisions", "--baseline", "x", "--tables", "--json"],
+            "--tables is a text view",
+        ),
+        (["--run-key", "k", "--profile", "revisions", "--baseline", "x", "--all"], "--all goes with --tables"),
     ],
 )
 def test_tables_flags_that_do_not_fit_are_refused(argv, message, capsys):

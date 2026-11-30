@@ -240,12 +240,12 @@ def test_bench_run_and_compare_results_without_pyarrow(repo, tmp, monkeypatch, c
     assert not (tmp / "store.parquet").exists()
     capsys.readouterr()
 
-    # 3. bx compare --run ... --results DIR1 DIR2 (JSON and --tables) without pyarrow
+    # 3. bx compare --run-key ... --results DIR1 DIR2 (JSON and --tables) without pyarrow
     assert (
         cli.main(
             [
                 "compare",
-                "--run",
+                "--run-key",
                 "rev-no-arrow",
                 "--profile",
                 "revisions",
@@ -269,7 +269,7 @@ def test_bench_run_and_compare_results_without_pyarrow(repo, tmp, monkeypatch, c
         cli.main(
             [
                 "compare",
-                "--run",
+                "--run-key",
                 "rev-no-arrow",
                 "--profile",
                 "revisions",
@@ -332,7 +332,7 @@ def test_compare_measure_mode_no_ingest_without_pyarrow(repo, tmp, monkeypatch, 
         cli.main(
             [
                 "compare",
-                "--run",
+                "--run-key",
                 "m-no-arrow",
                 "--profile",
                 "revisions",
@@ -352,7 +352,7 @@ def test_compare_measure_mode_no_ingest_without_pyarrow(repo, tmp, monkeypatch, 
         cli.main(
             [
                 "compare",
-                "--run",
+                "--run-key",
                 "m-no-arrow",
                 "--profile",
                 "revisions",
@@ -502,12 +502,12 @@ def test_default_cli_uses_jsonl_store_without_pyarrow(repo, tmp, monkeypatch, ca
         NOISY: "no-change-detected",
     }
 
-    # 6. bx compare --run (read mode, no --results!) reads from store.jsonl
+    # 6. bx compare --run-key (read mode, no --results!) reads from store.jsonl
     assert (
         cli.main(
             [
                 "compare",
-                "--run",
+                "--run-key",
                 "jsonl-cmp",
                 "--profile",
                 "revisions",
@@ -530,7 +530,7 @@ def test_default_cli_uses_jsonl_store_without_pyarrow(repo, tmp, monkeypatch, ca
         (["history", "deadbeef"], None),
         (["head"], None),
         (["run", "order.json"], "--no-ingest"),
-        (["compare", "--run", "r1", "--profile", "revisions", "--baseline", "abc"], "--results"),
+        (["compare", "--run-key", "r1", "--profile", "revisions", "--baseline", "abc"], "--results"),
         (
             ["compare", "A", "B", "--profile", "revisions", "--adapter", "pyperf", "--suite", "s", "--rounds", "3"],
             "--no-ingest",
@@ -615,7 +615,7 @@ def test_json_only_and_parquet_store_parity_for_comparisons_and_failed_cases(rep
     assert store.ingest_paths([out])["rejected"] == []
 
     # Compare JSON documents from Parquet store vs --results (MemoryStore)
-    common = ["--run", "parity-1", "--profile", "revisions", "--baseline", repo["base"][:10]]
+    common = ["--run-key", "parity-1", "--profile", "revisions", "--baseline", repo["base"][:10]]
     assert cli.main(["compare", *common, "--json"]) == cli.EXIT_OK
     from_parquet = json.loads(capsys.readouterr().out)
 
@@ -722,7 +722,7 @@ def test_json_only_and_parquet_store_parity_for_ingest_contract(repo, tmp, adhoc
         cli.main(
             [
                 "compare",
-                "--run",
+                "--run-key",
                 "contract-1",
                 "--profile",
                 "revisions",
