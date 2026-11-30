@@ -26,6 +26,7 @@ from . import store as store_mod
 from . import tables as tables_mod
 from . import target as target_mod
 from . import views as views_mod
+from . import wizard as wizard_mod
 from .core.validation import Kind
 from .errors import BenchxError, UsageError
 from .results import MemoryStore, warning_codes
@@ -350,10 +351,16 @@ def cmd_bench(args):
 
 def cmd_config(args):
     """Initialize a starter `benchx.conf.json` or display resolved configuration and logging settings."""
+    if args.interactive and args.action != "init":
+        raise UsageError("--interactive only applies to `bx config init`")
     if args.action == "init":
         # `init` does not read the file: it resolves the logging settings from the flags and the environment
         _start_logging(config_mod.Config.empty(), args, None, "config", read_config=False)
-        path = config_mod.write_template(args.dir, args.adapter)
+        if args.interactive:
+            path = wizard_mod.init_interactive(args.dir, adapter=args.adapter)
+            print(f"wrote {path}" if path is not None else "aborted; nothing written")
+            return EXIT_OK
+        path = config_mod.write_template(args.dir, args.adapter or "pyperf")
         print(f"wrote {path}")
         return EXIT_OK
     cfg = _prepare(args)
@@ -1036,8 +1043,14 @@ def main(argv=None):
     p.add_argument(
         "--adapter",
         choices=sorted(harnesses.HARNESSES),
-        default="pyperf",
-        help="init: default harness for generated config (default %(default)s)",
+        default=None,
+        help="init: default harness for generated config (default pyperf, or auto-detected with --interactive)",
+    )
+    p.add_argument(
+        "-i",
+        "--interactive",
+        action="store_true",
+        help=f"init: interactively detect project settings and write {config_mod.CONFIG_FILE}",
     )
     p.set_defaults(fn=cmd_config)
 
