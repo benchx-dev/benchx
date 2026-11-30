@@ -2,9 +2,9 @@
 
 | | |
 |---|---|
-| **Status** | draft |
+| **Status** | executable |
 | **Owner** | MarcoGorelli |
-| **Last updated** | 2026-09-10 |
+| **Last updated** | 2026-11-30 |
 | **Related** | [UC-01](UC-01-short-slug.md) (each single-environment run reuses the UC-01 workflow) |
 
 ### 1. Summary
@@ -30,35 +30,127 @@ For several projects, a large part of their performance is due to the performanc
 - **Trigger:** manual command.
 - **Frequency:** manual. This is likely not a routine benchmark, but rather one to run when evaluating different build systems or dependencies.
 
-### 4. Workflow sketch
+### 4. Executable workflow
 
-The code doesn't vary here, only the environment does. The goal is to compare environments which
-can't co-exist in the same interpreter (e.g. you can't import both `numpy==1.26.4` and `numpy==2.0.0` in the same
-process), so this workflow can't operate under a single `benchx` invocation. Instead, we need to:
+```python hidden
+import sys
 
-- Manually create two different environment which we wish to compare.
-- Within each environment, reuse UC-01's command to run a benchmark, but add labels for ease of comparison later.
-- Compare.
-
-For example:
-```console
-$ python -m venv .venv-baseline && .venv-baseline/bin/pip install numpy==1.26.4
-$ python -m venv .venv-variant  && .venv-variant/bin/pip install numpy==2.0
-
-$ SESSION=$(benchx new-session)
-$ for round in 1 2 3 4 5; do
-    .venv-baseline/bin/benchx run run_benchmark.py --env-label numpy-1.26.4 --session-id "$SESSION" --round "$round"
-    .venv-variant/bin/benchx run run_benchmark.py  --env-label numpy-2.0    --session-id "$SESSION" --round "$round"
-  done
-
-$ benchx compare-environments --session-id "$SESSION" --baseline numpy-1.26.4 --variant numpy-2.0
-
-benchmark_name   env             time     vs. baseline
-truncate         numpy-1.26.4    120 ns   -
-truncate         numpy-2.0       131 ns   +9.2%
+sys.path.insert(0, str(REPO_ROOT / "tools"))
+import uc_fixtures as fx
 ```
 
-It's then up to the maintainers to determine whether the difference is acceptable.
+#### A context collector distinguishes the two environments
+
+```python hidden
+fx.setup_env_project(SCRATCH, "uc04-collector", {})
+```
+
+```sh
+$ slot=0
+$ for round in 0 1 2; do
+    FAKE_DEP=1.0 bx bench mod.py bench_a --run-key S --label env=a \
+      --round "$round" --slot "$slot" --processes 2 --values 2 --loops 20 --no-project
+    slot=$((slot + 1))
+    FAKE_DEP=2.0 bx bench mod.py bench_a --run-key S --label env=b \
+      --round "$round" --slot "$slot" --processes 2 --values 2 --loops 20 --no-project
+    slot=$((slot + 1))
+  done
+$ bx compare --run S --profile environments --label env --baseline a
+```
+
+```python hidden
+assert "failed invariants" not in LAST_STDOUT
+assert "differs:" in LAST_STDOUT and "coordinates.environment.system.deps" in LAST_STDOUT and "bench_a" in LAST_STDOUT
+```
+
+#### A setup file per environment works without a collector
+
+```python hidden
+fx.setup_env_project(SCRATCH, "uc04-setup", setup_files=True)
+```
+
+```sh
+$ slot=0
+$ for round in 0 1 2; do
+    BENCHX_SETUP_FILE=setup-a.json bx bench mod.py bench_a --run-key S --label env=a \
+      --round "$round" --slot "$slot" --processes 2 --values 2 --loops 20 --no-project
+    slot=$((slot + 1))
+    BENCHX_SETUP_FILE=setup-b.json bx bench mod.py bench_a --run-key S --label env=b \
+      --round "$round" --slot "$slot" --processes 2 --values 2 --loops 20 --no-project
+    slot=$((slot + 1))
+  done
+$ bx compare --run S --profile environments --label env --baseline a
+```
+
+```python hidden
+assert "failed invariants" not in LAST_STDOUT and "coordinates.environment.system.setup" in LAST_STDOUT
+```
+
+#### Tables mode and `on_fail: warn` expectations
+
+```python hidden
+fx.setup_env_project(SCRATCH, "uc04-tables", {})
+fx.run_env_rounds()
+```
+
+```sh
+$ bx compare --run S --profile environments --label env --baseline a --tables
+```
+
+```python hidden
+assert "env=a" in LAST_STDOUT and "env=b" in LAST_STDOUT and LAST_STDOUT.count("(3 rounds):") == 2
+assert "Before [a]" in LAST_STDOUT or "No benchmark changed" in LAST_STDOUT
+fx.setup_env_project(SCRATCH, "uc04-warn", {"expect": {"summary": {"dep": "1.0"}}, "on_fail": "warn"})
+fx.run_env_rounds()
+```
+
+```sh
+$ bx compare --run S --profile environments --label env --baseline a
+```
+
+```python hidden
+caveats = next(line for line in LAST_STDOUT.splitlines() if line.strip().startswith("caveats:"))
+assert "contender: collector-mismatch" in caveats and "baseline: collector-mismatch" not in LAST_STDOUT
+assert "failed invariants" not in LAST_STDOUT and "bench_a" in LAST_STDOUT
+```
+
+#### Invariant refusals explain how to fix the session
+
+```python hidden
+fx.setup_env_project(SCRATCH, "uc04-same", {})
+fx.run_env_rounds(rounds=1, a="1.0", b="1.0")
+```
+
+```sh
+$ bx compare --run S --profile environments --label env --baseline a
+```
+
+```python hidden
+assert "sides-differ" in LAST_STDOUT and "collector" in LAST_STDOUT and "setup file" in LAST_STDOUT
+fx.setup_env_project(SCRATCH, "uc04-non-alt", {})
+```
+
+```sh
+$ FAKE_DEP=1.0 bx bench mod.py bench_a --run-key S --label env=a --round 0 --slot 0 --processes 2 --values 2 --loops 20 --no-project
+$ FAKE_DEP=1.0 bx bench mod.py bench_a --run-key S --label env=a --round 1 --slot 1 --processes 2 --values 2 --loops 20 --no-project
+$ FAKE_DEP=2.0 bx bench mod.py bench_a --run-key S --label env=b --round 0 --slot 2 --processes 2 --values 2 --loops 20 --no-project
+$ FAKE_DEP=2.0 bx bench mod.py bench_a --run-key S --label env=b --round 1 --slot 3 --processes 2 --values 2 --loops 20 --no-project
+$ bx compare --run S --profile environments --label env --baseline a
+```
+
+```python hidden
+assert "alternating-slots" in LAST_STDOUT and "run both sides once in every round" in LAST_STDOUT
+fx.setup_env_project(SCRATCH, "uc04-missing-label", {})
+```
+
+```sh
+$ FAKE_DEP=1.0 bx bench mod.py bench_a --run-key S --label env=a --round 0 --slot 0 --processes 2 --values 2 --loops 20 --no-project
+$ bx compare --run S --profile environments --label env_name --baseline a
+```
+
+```python hidden
+assert "provenance.labels.env_name" in LAST_OUTPUT and "--label NAME=VALUE" in LAST_OUTPUT
+```
 
 ### 5. Study design
 

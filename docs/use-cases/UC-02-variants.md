@@ -2,9 +2,9 @@
 
 | | |
 |---|---|
-| **Status** | draft |
+| **Status** | executable |
 | **Owner** | MarcoGorelli |
-| **Last updated** | 2026-09-09 |
+| **Last updated** | 2026-11-30 |
 | **Related** | |
 
 ### 1. Summary
@@ -33,44 +33,292 @@ Motivation:
 - **Trigger:** manual command or per-PR CI (depending on how slow these tests are to run).
 - **Frequency:** per commit if the tests aren't too slow, else per release (or when triggered manually).
 
-### 4. Workflow sketch
+### 4. Executable workflow
 
-Something like
-```
-$ benchx compare-variants --name run_benchmark.py --rounds 5
+```python hidden
+import json
+import sys
+from pathlib import Path
 
-role              benchmark_name   time     vs. baseline
-baseline          truncate         120 ns   -
-variant           truncate         124 ns   +3.3%   (within a 5% margin — OK)
-```
+from benchx import core
 
-where `run_benchmark.py` may look like:
-
-```py
-from typing import Callable
-from benchx import parametrize, time_it
-
-import pandas as pd
-
-def pandas_via_narwhals_truncate(data: pd.Series["pd.Timestamp"]) -> None:
-    pass
-
-def pandas_native_truncate(data: pd.Series["pd.Timestamp"]) -> None:
-    pass
-
-def setup_data() -> pd.Series["pd.Timestamp"]:
-    pass
-
-
-@parametrize('role', {'baseline': pandas_native_truncate, 'variant': pandas_via_narwhals_truncate})
-def truncate(role: Callable[..., None]) -> None:
-    data = setup_data()
-    time_it(lambda: role(data))
+sys.path.insert(0, str(REPO_ROOT / "tools"))
+import uc_fixtures as fx
 ```
 
-After the rounds are run (interleaved), the minimum for each role is reported on.
-If the difference was greater than some threshold, say here 5%, this would be flagged as an error.
-It's up to the maintainers whether this blocks merge.
+#### Measure mode runs the loop in one command and matches read mode
+
+```python hidden
+fx.new_repo(SCRATCH, "uc02-measure", {"mod.py": fx.ONE_PARAMETER})
+```
+
+```sh
+$ bx compare . --profile variants --suite mod.py --adapter pyperf \
+    --rounds 3 --min-rounds 3 --run-key uc02 --json \
+    --processes 2 --values 2 --loops 20 --no-project
+```
+
+```python hidden
+measure_doc = json.loads(LAST_STDOUT)
+assert core.check(measure_doc, "comparison-document") == []
+assert measure_doc["failed_invariants"] == []
+assert "varying: role (the only parameter)" in LAST_STDERR and "round 3/3 role='variant'" in LAST_STDERR
+assert measure_doc["sides"]["varying"] == "coordinates.workload.parameters.role"
+assert (measure_doc["sides"]["baseline"], measure_doc["sides"]["contender"]) == ("'baseline'", "'variant'")
+assert measure_doc["local_only"] is False
+[unit] = measure_doc["units"]
+assert unit["workload"] == {"name": "bench_truncate"} and unit["details"]["rounds"] == 3 and unit["effect"]["value"] > 0
+```
+
+Reading the same run back produces an identical document:
+
+```sh
+$ bx compare --run uc02 --profile variants --baseline "'baseline'" --min-rounds 3 --json
+```
+
+```python hidden
+assert json.loads(LAST_STDOUT) == measure_doc
+```
+
+#### Explicit interleaved loop and read mode
+
+```python hidden
+fx.new_repo(SCRATCH, "uc02-loop", {"mod.py": fx.ONE_PARAMETER})
+```
+
+```sh
+$ slot=0
+$ for round in 0 1 2; do
+    for case in "bench_truncate('baseline')" "bench_truncate('variant')"; do
+      bx bench mod.py "$case" --run-key uc02 --round "$round" --slot "$slot" \
+        --processes 2 --values 2 --loops 20 --no-project
+      slot=$((slot + 1))
+    done
+  done
+```
+
+```sh
+$ bx compare --run uc02 --profile variants --baseline "'baseline'" --min-rounds 3 --json
+```
+
+```python hidden
+doc = json.loads(LAST_STDOUT)
+assert core.check(doc, "comparison-document") == [] and doc["failed_invariants"] == []
+assert "varying: role (the only parameter)" in LAST_STDERR
+assert doc["sides"]["varying"] == "coordinates.workload.parameters.role"
+assert (doc["sides"]["baseline"], doc["sides"]["contender"]) == ("'baseline'", "'variant'")
+assert doc["local_only"] is False
+[unit] = doc["units"]
+assert unit["workload"] == {"name": "bench_truncate"} and unit["details"]["rounds"] == 3 and unit["effect"]["value"] > 0
+```
+
+#### Selecting the contender as baseline flips the effect sign
+
+```python hidden
+fx.new_repo(SCRATCH, "uc02-rev-read", {"mod.py": fx.ONE_PARAMETER})
+fx.run_variant_loop()
+```
+
+```sh
+$ bx compare --run uc02 --profile variants --baseline "'variant'" --min-rounds 3 --json
+```
+
+```python hidden
+doc = json.loads(LAST_STDOUT)
+assert doc["failed_invariants"] == []
+assert (doc["sides"]["baseline"], doc["sides"]["contender"]) == ("'variant'", "'baseline'")
+assert doc["units"][0]["effect"]["value"] < 0
+fx.new_repo(SCRATCH, "uc02-rev-measure", {"mod.py": fx.ONE_PARAMETER})
+```
+
+```sh
+$ bx compare . --profile variants --suite mod.py --adapter pyperf \
+    --rounds 3 --min-rounds 3 --baseline "'variant'" --run-key uc02 --json \
+    --processes 2 --values 2 --loops 20 --no-project
+```
+
+```python hidden
+doc = json.loads(LAST_STDOUT)
+assert doc["failed_invariants"] == []
+assert (doc["sides"]["baseline"], doc["sides"]["contender"]) == ("'variant'", "'baseline'")
+assert doc["units"][0]["effect"]["value"] < 0
+```
+
+#### Unquoted and unknown `--baseline` values are refused
+
+```python hidden
+fx.new_repo(SCRATCH, "uc02-unquoted", {"mod.py": fx.ONE_PARAMETER})
+fx.run_variant_loop(rounds=2)
+```
+
+```sh exit=2
+$ bx compare --run uc02 --profile variants --baseline baseline --min-rounds 2 --json
+```
+
+```python hidden
+assert not LAST_STDOUT.strip()
+assert "'baseline'" in LAST_STDERR and "'variant'" in LAST_STDERR
+tree = fx.new_repo(SCRATCH, "uc02-bad-base", {"mod.py": fx.ONE_PARAMETER})
+```
+
+```sh exit=2
+$ bx compare . --profile variants --suite mod.py --adapter pyperf \
+    --rounds 3 --min-rounds 3 --baseline variant --run-key uc02 --json \
+    --processes 2 --values 2 --loops 20 --no-project
+```
+
+```python hidden
+assert not LAST_STDOUT.strip()
+assert "baseline 'variant' is not a value of role; use one of: 'baseline', 'variant'" in LAST_STDERR
+assert [p.name for p in (tree / "results").glob("*/*")] == ["bx.log"]
+```
+
+#### Multiple workload parameters require `--vary`
+
+```python hidden
+fx.new_repo(SCRATCH, "uc02-2param", {"mod.py": fx.TWO_PARAMETERS})
+fx.run_variant_loop(mode="filter", rounds=2)
+```
+
+```sh exit=2
+$ bx compare --run uc02 --profile variants --baseline "'baseline'" --min-rounds 2 --json
+```
+
+```python hidden
+assert "several workload parameters (role, size): give --vary NAME" in LAST_STDERR
+```
+
+```sh
+$ bx compare --run uc02 --profile variants --baseline "'baseline'" --vary role --min-rounds 2 --json
+```
+
+```python hidden
+doc = json.loads(LAST_STDOUT)
+assert doc["failed_invariants"] == [] and "varying:" not in LAST_STDERR
+assert [u["workload"] for u in doc["units"]] == [
+    {"name": "bench_truncate", "parameters": {"size": "10"}},
+    {"name": "bench_truncate", "parameters": {"size": "100"}},
+]
+assert all(u["effect"]["value"] > 0 for u in doc["units"])
+```
+
+```sh
+$ bx compare --run uc02 --profile variants --baseline "'baseline'" --vary role --min-rounds 2
+```
+
+```python hidden
+assert "bench_truncate [size=10]" in LAST_STDOUT and "bench_truncate [size=100]" in LAST_STDOUT
+```
+
+#### Side-by-side `--tables --all` output
+
+```python hidden
+fx.new_repo(SCRATCH, "uc02-tables", {"mod.py": fx.ONE_PARAMETER})
+fx.run_variant_loop()
+```
+
+```sh
+$ bx compare --run uc02 --profile variants --baseline "'baseline'" --tables --all
+```
+
+```python hidden
+assert "role='baseline' (3 rounds):" in LAST_STDOUT and "role='variant' (3 rounds):" in LAST_STDOUT
+assert "Before ['baseline']" in LAST_STDOUT and "After ['variant']" in LAST_STDOUT
+assert "bench_truncate" in LAST_STDOUT.split("Before", 1)[1]
+```
+
+#### ASV suites qualify module names
+
+```python hidden
+fx.new_repo(SCRATCH, "uc02-asv1", {"asv.conf.json": fx.ASV_CONF, "benchmarks/__init__.py": "", "benchmarks/trunc.py": fx.ONE_PARAMETER.replace("bench_", "time_")})
+fx.run_variant_loop("asv")
+```
+
+```sh
+$ bx compare --run uc02 --profile variants --baseline "'baseline'" --min-rounds 3 --json
+```
+
+```python hidden
+doc = json.loads(LAST_STDOUT)
+assert doc["failed_invariants"] == [] and "varying: role (the only parameter)" in LAST_STDERR
+[unit] = doc["units"]
+assert unit["workload"] == {"name": "trunc.time_truncate"} and unit["effect"]["value"] > 0
+fx.new_repo(SCRATCH, "uc02-asv2", {"asv.conf.json": fx.ASV_CONF, "benchmarks/__init__.py": "", "benchmarks/trunc.py": fx.TWO_PARAMETERS.replace("bench_", "time_")})
+fx.run_variant_loop("asv", mode="filter", rounds=2)
+```
+
+```sh
+$ bx compare --run uc02 --profile variants --baseline "'baseline'" --vary role --min-rounds 2 --json
+```
+
+```python hidden
+doc = json.loads(LAST_STDOUT)
+assert doc["failed_invariants"] == []
+assert [u["workload"] for u in doc["units"]] == [
+    {"name": "trunc.time_truncate", "parameters": {"size": "10"}},
+    {"name": "trunc.time_truncate", "parameters": {"size": "100"}},
+]
+```
+
+#### Invariant checks, `--out` directories, and dirty trees
+
+```python hidden
+fx.new_repo(SCRATCH, "uc02-bad-vary", {"mod.py": fx.ONE_PARAMETER})
+fx.run_variant_loop(rounds=2)
+```
+
+```sh
+$ bx compare --run uc02 --profile variants --baseline "'baseline'" --vary size --min-rounds 2 --json
+```
+
+```python hidden
+doc = json.loads(LAST_STDOUT)
+assert doc["units"] == [] and [f["invariant"] for f in doc["failed_invariants"]] == ["sides"]
+assert "no workload parameter size" in doc["failed_invariants"][0]["detail"]
+fx.new_repo(SCRATCH, "uc02-single", {"mod.py": fx.ONE_PARAMETER})
+```
+
+```sh
+$ bx bench mod.py --run-key uc02 --processes 2 --values 2 --loops 20 --no-project
+```
+
+```sh
+$ bx compare --run uc02 --profile variants --baseline "'baseline'" --min-rounds 3 --json
+```
+
+```python hidden
+doc = json.loads(LAST_STDOUT)
+assert doc["units"] == [] and [f["invariant"] for f in doc["failed_invariants"]] == ["alternating-slots"]
+detail = doc["failed_invariants"][0]["detail"]
+assert "--round and --slot" in detail and "bx compare TARGET --profile variants" in detail
+tree = fx.new_repo(SCRATCH, "uc02-out", {"mod.py": fx.ONE_PARAMETER})
+fx.run_variant_loop(out=True)
+```
+
+```sh
+$ bx compare --run uc02 --profile variants --baseline "'baseline'" --min-rounds 3 --json
+```
+
+```python hidden
+doc = json.loads(LAST_STDOUT)
+assert (tree / "out" / "call-0").is_dir() and (tree / "out" / "call-5").is_dir()
+assert doc["failed_invariants"] == [] and doc["local_only"] is False and len(doc["units"]) == 1
+tree = fx.new_repo(SCRATCH, "uc02-dirty", {"mod.py": fx.ONE_PARAMETER})
+(tree / "mod.py").write_text(fx.ONE_PARAMETER + "# edited\n", encoding="utf-8")
+fx.run_variant_loop(rounds=2)
+```
+
+```sh
+$ bx compare --run uc02 --profile variants --baseline "'baseline'" --min-rounds 2 --json
+```
+
+```python hidden
+doc = json.loads(LAST_STDOUT)
+assert doc["failed_invariants"] == [] and doc["local_only"] is True
+assert set(doc["units"][0]["caveats"]) == {
+    f"{side}: dirty-{what}-tree" for side in ("baseline", "contender") for what in ("subject", "benchmark")
+}
+```
 
 ### 5. Study design
 
