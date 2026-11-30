@@ -547,6 +547,39 @@ def rewrite_readme(text: str, strip_prefix: str) -> str:
     return text
 
 
+_FENCE_OPEN = re.compile(r"^([ \t]*)(`{3,}|~{3,})([^\n]*)$")
+
+
+def _clean_executable_markdown(text: str) -> str:
+    """Strip hidden fenced blocks and runner-only `exit=N` markers from executable docs."""
+    out: list[str] = []
+    closing: str | None = None
+    hiding = False
+    for line in text.splitlines(keepends=True):
+        if closing is not None:
+            if not hiding:
+                out.append(line)
+            if line.strip().startswith(closing) and not line.strip().removeprefix(closing).strip():
+                closing = None
+                hiding = False
+            continue
+        m = _FENCE_OPEN.match(line.rstrip("\r\n"))
+        if m:
+            indent, marker, info = m.groups()
+            parts = info.strip().split()
+            char = marker[0]
+            closing = char * len(marker)
+            if parts and "hidden" in parts[1:]:
+                hiding = True
+                continue
+            kept = [p for p in parts if not p.startswith("exit=")]
+            if kept != parts:
+                newline = line[len(line.rstrip("\r\n")) :]
+                line = f"{indent}{marker}{' '.join(kept)}{newline}"
+        out.append(line)
+    return "".join(out)
+
+
 # --------------------------------------------------------------------------- examples
 
 EXAMPLES = ROOT / "examples"
@@ -622,6 +655,8 @@ def main() -> None:
 
     # The hand-written pages go in too: the generated pages have to sit next to them (see the top).
     shutil.copytree(DOCS, OUT, ignore=lambda folder, names: ["generated"] if Path(folder) == DOCS else [])
+    for uc_page in (OUT / "use-cases").glob("UC-[0-9]*.md"):
+        uc_page.write_text(_clean_executable_markdown(uc_page.read_text()))
 
     def write(rel: str, content: str | bytes) -> None:
         path = OUT / rel

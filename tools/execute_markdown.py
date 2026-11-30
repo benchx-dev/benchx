@@ -54,6 +54,8 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
+import threading
 import traceback
 from pathlib import Path
 
@@ -190,18 +192,17 @@ def failed_results(workdir: Path) -> dict[str, str] | None:
     return failed
 
 
-def execute_bash(
+def _execute_bash_capture(
     code: str,
     workdir: Path,
     logfile: Path,
     expected: int = 0,
-) -> str:
-    """Execute a complete Bash block and stream output to logs.
-
-    The block must end with the status `expected`: any other one raises. A block that ends with 0
-    must not have added a failed result to the store either (see `failed_results`).
-    """
-    chunks = []
+) -> tuple[str, str, str]:
+    """Execute a complete Bash block, returning `(combined, stdout, stderr)`."""
+    chunks: list[str] = []
+    stdout_chunks: list[str] = []
+    stderr_chunks: list[str] = []
+    lock = threading.Lock()
     before = failed_results(workdir) if expected == 0 else None
 
     with (
@@ -210,18 +211,28 @@ def execute_bash(
             ["bash", "-e", "-o", "pipefail", "-c", code],
             cwd=workdir,
             stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
+            stderr=subprocess.PIPE,
             text=True,
             bufsize=1,
         ) as process,
     ):
-        assert process.stdout is not None
+        assert process.stdout is not None and process.stderr is not None
 
-        for line in process.stdout:
-            print(line, end="", flush=True)
-            log.write(line)
-            log.flush()
-            chunks.append(line)
+        def _drain(stream, bucket: list[str]) -> None:
+            for line in stream:
+                with lock:
+                    print(line, end="", flush=True)
+                    log.write(line)
+                    log.flush()
+                    chunks.append(line)
+                bucket.append(line)
+
+        t_out = threading.Thread(target=_drain, args=(process.stdout, stdout_chunks), daemon=True)
+        t_err = threading.Thread(target=_drain, args=(process.stderr, stderr_chunks), daemon=True)
+        t_out.start()
+        t_err.start()
+        t_out.join()
+        t_err.join()
 
         status = process.wait()
 
@@ -241,7 +252,21 @@ def execute_bash(
                 + "\n  ".join(added.values())
             )
 
-    return "".join(chunks)
+    return "".join(chunks), "".join(stdout_chunks), "".join(stderr_chunks)
+
+
+def execute_bash(
+    code: str,
+    workdir: Path,
+    logfile: Path,
+    expected: int = 0,
+) -> str:
+    """Execute a complete Bash block and stream output to logs.
+
+    The block must end with the status `expected`: any other one raises. A block that ends with 0
+    must not have added a failed result to the store either (see `failed_results`).
+    """
+    return _execute_bash_capture(code, workdir, logfile, expected)[0]
 
 
 def execute_python(
@@ -303,6 +328,8 @@ def run(
     source: Path,
     output: Path,
     logs: Path,
+    *,
+    workdir: Path | None = None,
 ) -> int:
     """Execute a Markdown file and render fresh output.
 
@@ -320,10 +347,10 @@ def run(
     output.parent.mkdir(parents=True, exist_ok=True)
     logs.mkdir(parents=True, exist_ok=True)
 
-    # Execute in the original example directory.
+    # Execute in the specified directory or the original example directory.
     # BenchX needs the real Git checkout to record revision and
     # dirty-tree information correctly.
-    workdir = source.parent
+    actual_workdir = (workdir or source.parent).resolve()
 
     original = source.read_text(encoding="utf-8")
     lines = original.splitlines(keepends=True)
@@ -341,13 +368,22 @@ def run(
     fresh_output = None  # (index in `rendered`, cleaned text) of the last block's output
     block_number = 0
 
+    scratch_dir = tempfile.TemporaryDirectory(prefix="benchx-md-")
+
     # Python blocks share variables across the document.
-    namespace = {"__name__": "__main__"}
+    namespace = {
+        "__name__": "__main__",
+        "REPO_ROOT": repository_root,
+        "SCRATCH": Path(scratch_dir.name),
+        "LAST_OUTPUT": "",
+        "LAST_STDOUT": "",
+        "LAST_STDERR": "",
+    }
 
     previous_cwd = Path.cwd()
 
     try:
-        os.chdir(workdir)
+        os.chdir(actual_workdir)
 
         for token in events:
             start, end = token.map
@@ -363,7 +399,9 @@ def run(
                 parts = token.info.strip().split()
                 language = parts[0] if parts else ""
 
-                executable = language in EXECUTABLE_LANGUAGES and "noexec" not in parts[1:]
+                attrs = parts[1:]
+                executable = language in EXECUTABLE_LANGUAGES and "noexec" not in attrs
+                is_hidden = "hidden" in attrs
 
                 if language in SNAPSHOT_LANGUAGES and awaiting_output:
                     # Remove the first committed text or json output
@@ -388,8 +426,9 @@ def run(
                     line = start + 1
                     logfile = logs / f"block-{block_number:03d}.log"
 
-                    # Preserve original code fence in rendered docs.
-                    rendered.extend(page_fence(lines[start:end], token))
+                    # Preserve original code fence in rendered docs unless hidden.
+                    if not is_hidden:
+                        rendered.extend(page_fence(lines[start:end], token))
 
                     print(
                         f"\n[{block_number}] {source}:{line} ({' '.join(parts)})",
@@ -398,12 +437,12 @@ def run(
 
                     try:
                         # An invalid exit= is an error of the README: before anything runs.
-                        expected = expected_status(parts[1:], language)
+                        expected = expected_status(attrs, language)
 
                         if language in {"sh", "bash"}:
-                            result = execute_bash(
+                            result, stdout_text, stderr_text = _execute_bash_capture(
                                 without_prompts(token.content),
-                                workdir,
+                                Path.cwd(),
                                 logfile,
                                 expected,
                             )
@@ -414,6 +453,7 @@ def run(
                                 logfile,
                                 f"{source}:{line}",
                             )
+                            stdout_text, stderr_text = result, ""
 
                     except BaseException as exc:
                         try:
@@ -433,13 +473,18 @@ def run(
                         )
                         raise
 
-                    # Insert fresh text output after executable code.
-                    # Empty output does not produce a text fence.
-                    shown = clean(result, repository_root)
-                    rendered.append(text_fence(shown))
-                    fresh_output = (len(rendered) - 1, shown)
+                    namespace["LAST_OUTPUT"] = result
+                    namespace["LAST_STDOUT"] = stdout_text
+                    namespace["LAST_STDERR"] = stderr_text
 
-                    awaiting_output = True
+                    if not is_hidden:
+                        # Insert fresh text output after executable code.
+                        # Empty output does not produce a text fence.
+                        shown = clean(result, repository_root)
+                        rendered.append(text_fence(shown))
+                        fresh_output = (len(rendered) - 1, shown)
+
+                        awaiting_output = True
 
                 else:
                     # Preserve unlabelled, json, yaml, noexec,
@@ -465,6 +510,7 @@ def run(
 
     finally:
         os.chdir(previous_cwd)
+        scratch_dir.cleanup()
 
     print(f"\nGenerated documentation: {output}")
 
@@ -492,9 +538,15 @@ def main() -> None:
         required=True,
         help="Directory for per-block diagnostic logs",
     )
+    parser.add_argument(
+        "--workdir",
+        type=Path,
+        default=None,
+        help="Initial working directory (default: source file directory)",
+    )
 
     args = parser.parse_args()
-    run(args.source, args.output, args.logs)
+    run(args.source, args.output, args.logs, workdir=args.workdir)
 
 
 if __name__ == "__main__":
