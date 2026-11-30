@@ -175,12 +175,11 @@ def _session_position(args) -> tuple[dict, int | None, int | None, int | None]:
     return labels, round_, args.slot, rounds
 
 
-def _common(cfg, args, *, forced_adapter=None, forced_suite=None) -> dict:
+def _common(cfg, args, *, forced_adapter=None, forced_suite=None) -> tuple[session.RunSettings, list]:
     """Resolve settings shared by `bx bench` and `bx compare` (`CLI flags > benchx.conf.json > defaults`).
 
-    Validates harness family compatibility and precision flags, returning the normalized settings dict
-    plus a `sources` list of `(name, value, source)` tuples for diagnostic logging (popped before
-    forwarding the dict to `session`).
+    Validates harness family compatibility and precision flags, returning `(RunSettings, sources)`
+    where `sources` lists `(name, value, source)` tuples for diagnostic logging.
     """
     block = cfg.adapter
     given = forced_adapter or args.adapter
@@ -264,29 +263,31 @@ def _common(cfg, args, *, forced_adapter=None, forced_suite=None) -> dict:
     sources.append(("harness verbosity", harness_verbosity, verbosity_source))
     flags = {name: getattr(args, name) for name in harnesses.FLAG_NAMES}
     harnesses.get(adapter).flags_to_precision(**flags)
-    return {
-        "adapter": adapter,
-        "suite": suite,
-        "flags": flags,
-        "file_precision": block.get("precision"),
-        "quantities": quantities,
-        "filter": args.filter,
-        "environment_variables": environment_variables,
-        "project": project,
-        "run_key": args.run_key,
-        "out": args.out,
-        "source_uri": source_uri,
-        "build": not args.no_build,
-        "provider": cfg.provider,
-        "collectors": cfg.collectors,
-        "results_dir": cfg.results_dir,
-        # An asv case is every round of its benchmark, each bounded by the benchmark's own timeout.
-        "case_s": case_s,
-        "order_s": order_s,
-        "config_path": cfg.path,
-        "harness_verbosity": harness_verbosity,
-        "sources": sources,
-    }
+    return (
+        session.RunSettings(
+            adapter=adapter,
+            suite=suite,
+            flags=flags,
+            file_precision=block.get("precision"),
+            quantities=quantities,
+            filter=args.filter,
+            environment_variables=environment_variables,
+            project=project,
+            run_key=args.run_key,
+            out=args.out,
+            source_uri=source_uri,
+            build=not args.no_build,
+            provider=cfg.provider,
+            collectors=cfg.collectors,
+            results_dir=cfg.results_dir,
+            # An asv case is every round of its benchmark, each bounded by the benchmark's own timeout.
+            case_s=case_s,
+            order_s=order_s,
+            config_path=cfg.path,
+            harness_verbosity=harness_verbosity,
+        ),
+        sources,
+    )
 
 
 def cmd_bench(args):
@@ -301,13 +302,13 @@ def cmd_bench(args):
     target, forced_suite, forced_adapter = bench_mod.resolve_target(
         args.target, adapter=args.adapter, suite=args.suite, tree=args.tree
     )
-    settings = _common(cfg, args, forced_adapter=forced_adapter, forced_suite=forced_suite)
-    settings["labels"], settings["round_"], settings["slot"], rounds = _session_position(args)
-    session.check_harness(settings["adapter"], settings["flags"], settings["file_precision"], settings["quantities"])
+    settings, sources = _common(cfg, args, forced_adapter=forced_adapter, forced_suite=forced_suite)
+    labels, round_, slot, rounds = _session_position(args)
+    session.check_harness(settings.adapter, settings.flags, settings.file_precision, settings.quantities)
     if target.startswith("@"):
         cfg.require_provider(target)
     # A name may carry `(arguments)` where the harness has parametrized benchmarks.
-    names = harnesses.exact_filter(args.functions, harnesses.get(settings["adapter"]).NAMES_TAKE_ARGUMENTS)
+    names = harnesses.exact_filter(args.functions, harnesses.get(settings.adapter).NAMES_TAKE_ARGUMENTS)
     run_key = args.run_key or orders.default_run_key("bench")
     out = Path(args.out) if args.out else session.run_directory(cfg.results_dir, run_key)
     cfg = _start_logging(cfg, args, out, "bench")
@@ -318,24 +319,25 @@ def cmd_bench(args):
         out,
         "--out" if args.out else "the results directory",
     )
-    log.log_settings(settings.pop("sources"))
-    settings["run_key"], settings["out"] = run_key, out
-    settings["filter"] = names or settings["filter"]
+    log.log_settings(sources)
+    settings = dataclasses.replace(settings, run_key=run_key, out=out, filter=names or settings.filter)
     store = None if args.no_ingest else _open_store(cfg.store_path, hint="pass --no-ingest to write JSON results only")
     # Include session placement `(round R[/N], slot S, k=v)` on the stderr progress line when present.
     placed_parts = [
         p
         for p in (
-            f"round {settings['round_']}{f'/{rounds}' if rounds else ''}" if settings["round_"] is not None else "",
-            f"slot {settings['slot']}" if settings["slot"] is not None else "",
-            ", ".join(f"{name}={value}" for name, value in (settings["labels"] or {}).items()),
+            f"round {round_}{f'/{rounds}' if rounds else ''}" if round_ is not None else "",
+            f"slot {slot}" if slot is not None else "",
+            ", ".join(f"{name}={value}" for name, value in (labels or {}).items()),
         )
         if p
     ]
     placed = f" ({', '.join(placed_parts)})" if placed_parts else ""
-    suite_label = Path(settings["suite"]).name if settings.get("suite") else "the suite"
+    suite_label = Path(settings.suite).name if settings.suite else "the suite"
     say.progress(f"measuring {suite_label} on {target}{placed}")
-    summary = session.bench_target(target, store=store, progress=say.info, **settings)
+    summary = session.bench_target(
+        target, store=store, progress=say.info, labels=labels, round_=round_, slot=slot, **settings.to_kwargs()
+    )
     rows = bench_mod.summarize(summary["files"])
     say.out(bench_mod.render(rows), log.TABLE)
     _report_unmeasured(rows)
@@ -585,12 +587,12 @@ def cmd_compare(args):
     """Compare two targets by measuring them or analyze stored results from an existing run."""
     cfg = _load()
     policy, sources = _policy(cfg, args)
-    mode = _mode(args, policy["profile"])
-    if args.vary and policy["profile"] != "variants":
+    mode = _mode(args, policy.profile)
+    if args.vary and policy.profile != "variants":
         raise UsageError(
-            f"--vary names the parameter whose values are the sides of a variants comparison, not of {policy['profile']}"
+            f"--vary names the parameter whose values are the sides of a variants comparison, not of {policy.profile}"
         )
-    if args.label and policy["profile"] == "variants":
+    if args.label and policy.profile == "variants":
         raise UsageError(
             "--label names the sides of an environments comparison; the sides of a variants "
             "comparison are two values of a parameter (--vary)"
@@ -603,10 +605,10 @@ def cmd_compare(args):
     return _measure(cfg, args, policy, sources) if mode == "measure" else _read(cfg, args, policy, sources)
 
 
-def _policy(cfg, args) -> tuple[dict, list]:
+def _policy(cfg, args) -> tuple[session.ComparePolicy, list]:
     """Resolve comparison policy settings (`compare.profile`, `compare.k`, `compare.min_rounds`)
     from CLI flags, config file, or centralized defaults, along with their sources for logging."""
-    policy, sources = {}, []
+    values, sources = {}, []
     for field, flag_val, flag in (
         ("profile", args.profile, "--profile"),
         ("k", args.k, "--k"),
@@ -614,9 +616,9 @@ def _policy(cfg, args) -> tuple[dict, list]:
     ):
         key = f"compare.{field}"
         value, source = cfg.pick_with_source(key, flag_val, flag=flag)
-        policy[field] = value
+        values[field] = value
         sources.append((key, value, source))
-    return policy, sources
+    return session.ComparePolicy(**values), sources
 
 
 def _read(cfg, args, policy, sources):
@@ -638,7 +640,7 @@ def _read(cfg, args, policy, sources):
         store = _open_store(cfg.store_path, hint="pass --results DIR to compare JSON results directly")
     documents = store.documents(args.run)
     parameter = None
-    if policy["profile"] == "variants":
+    if policy.profile == "variants":
         parameter = args.vary or compare_mod.infer_parameter(documents, args.run)
         if not args.vary:  # the choice is recorded in the document's `varying`, and said here too
             say.info(f"varying: {parameter} (the only parameter)")
@@ -646,12 +648,12 @@ def _read(cfg, args, policy, sources):
     doc = compare_mod.compare(
         documents,
         run_key=args.run,
-        profile=policy["profile"],
+        profile=policy.profile,
         baseline=args.baseline,
         label=args.label,
         parameter=parameter,
-        k=policy["k"],
-        min_rounds=policy["min_rounds"],
+        k=policy.k,
+        min_rounds=policy.min_rounds,
     )
     _show(doc, args, documents)
     return EXIT_OK
@@ -660,8 +662,8 @@ def _read(cfg, args, policy, sources):
 def _measure(cfg, args, policy, sources):
     """The workbench's session loop: run both sides, deliver, compare."""
     # the check phase: nothing has run, and no folder exists yet
-    settings = _common(cfg, args)
-    session.check_harness(settings["adapter"], settings["flags"], settings["file_precision"], settings["quantities"])
+    settings, common_sources = _common(cfg, args)
+    session.check_harness(settings.adapter, settings.flags, settings.file_precision, settings.quantities)
     for spec in args.targets:
         if spec.startswith("@"):
             cfg.require_provider(spec)
@@ -682,9 +684,9 @@ def _measure(cfg, args, policy, sources):
         say.info(
             f"{store.path}"
         )  # stderr, so --json output stays clean; after the checks, so a refusal does not print it
-    log.log_settings([*sources, *settings.pop("sources"), ("compare.rounds", rounds, rounds_source)])
-    settings["run_key"], settings["out"] = run_key, out
-    if policy["profile"] == "variants":
+    log.log_settings([*sources, *common_sources, ("compare.rounds", rounds, rounds_source)])
+    settings = dataclasses.replace(settings, run_key=run_key, out=out)
+    if policy.profile == "variants":
         doc = session.compare_variants(
             *args.targets,
             rounds=rounds,
@@ -692,13 +694,21 @@ def _measure(cfg, args, policy, sources):
             parameter=args.vary,
             baseline=args.baseline,
             progress=say.info,
-            k=policy["k"],
-            min_rounds=policy["min_rounds"],
-            **settings,
+            k=policy.k,
+            min_rounds=policy.min_rounds,
+            **settings.to_kwargs(),
         )
     else:
         doc = session.compare_targets(
-            *args.targets, rounds=rounds, store=store, label=label, progress=say.info, **policy, **settings
+            *args.targets,
+            rounds=rounds,
+            store=store,
+            label=label,
+            progress=say.info,
+            profile=policy.profile,
+            k=policy.k,
+            min_rounds=policy.min_rounds,
+            **settings.to_kwargs(),
         )
     _show(doc, args, store.documents(doc["selector"]["params"]["run_key"]) if args.tables else None)
     return EXIT_OK

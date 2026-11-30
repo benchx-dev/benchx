@@ -22,8 +22,10 @@ Each harness has
 """
 
 import re
+from abc import ABC, abstractmethod
 
 from . import adapters, config, core
+from .adapters.base import HarnessAdapter
 from .errors import SessionError
 
 
@@ -41,13 +43,33 @@ def exact_filter(names, arguments=False) -> str | None:
     return "^(" + "|".join(re.escape(n) for n in names) + ")" + tail + "$"
 
 
-class Harness:
+class Harness(ABC):
     name: str
     FAMILY: str  # harnesses of one family take the same precision, so one `adapter` block of the config serves all
     FLAGS: tuple[str, ...] = ()
     BARE_PATH_KIND: str
     NAMES_TAKE_ARGUMENTS = False
     DEFAULT_CASE_TIMEOUT_S: float = config.DEFAULTS["timeouts.case_s"]
+
+    @property
+    def adapter(self) -> HarnessAdapter:
+        """Runner-side adapter module paired with this harness."""
+        found = adapters.get(self.name)
+        if found is None:
+            raise SessionError(f"no adapter for harness {self.name!r}")
+        return found
+
+    @property
+    def quantities(self) -> dict:
+        return self.adapter.QUANTITIES
+
+    @property
+    def suite_is_source(self) -> bool:
+        return self.adapter.SUITE_IS_SOURCE
+
+    @property
+    def supports_variants(self) -> bool:
+        return hasattr(self.adapter, "workload")
 
     def suite_entry(self, suite: str, filter: str | None = None) -> dict:
         entry = {"adapter": self.name, "suite": suite}
@@ -62,8 +84,9 @@ class Harness:
             raise SessionError(f"{self.name} takes no {spelled}")
         return self._precision_from(**given)
 
+    @abstractmethod
     def _precision_from(self, **flags) -> dict:
-        raise NotImplementedError
+        """Translate validated CLI flag keyword arguments into a partial work-order precision dict."""
 
     def precision(self, flags: dict | None, file: dict | None = None) -> dict:
         """The complete precision; ConfigError if the result is not a valid one."""
@@ -73,10 +96,11 @@ class Harness:
         return merged
 
     def _defaults(self) -> dict:
-        return adapters.get(self.name).default_precision()
+        return self.adapter.default_precision()
 
+    @abstractmethod
     def describe_precision(self, precision: dict, config_path=None) -> str:
-        raise NotImplementedError
+        """Summarize resolved precision settings in one short phrase for progress output."""
 
 
 class GoogleBenchmark(Harness):

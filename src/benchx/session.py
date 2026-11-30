@@ -17,14 +17,16 @@ of one value, then the other's.
 """
 
 import contextlib
+import dataclasses
 import json
 import logging
 import os
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
-from . import adapters, config, harnesses, orders, runner, snapshot
 from . import compare as compare_mod
+from . import config, harnesses, orders, runner, snapshot
 from . import target as target_mod
 from .adapters import benchx_params
 from .adapters.base import Unsupported
@@ -35,6 +37,44 @@ PROFILES = tuple(compare_mod.PROFILES)
 # Rounds when neither --rounds nor compare.rounds says: even, so an order that alternates
 # AB, BA, ... balances, and enough that the k = 3 threshold rarely flags a no-op change (#126).
 ROUNDS = config.DEFAULTS["compare.rounds"]
+
+
+@dataclass(frozen=True)
+class ComparePolicy:
+    """Comparison statistical policy resolved from flags, config, and defaults."""
+
+    profile: str
+    k: float = config.DEFAULTS["compare.k"]
+    min_rounds: int = config.DEFAULTS["compare.min_rounds"]
+
+
+@dataclass(frozen=True)
+class RunSettings:
+    """Resolved measurement settings shared by `bx bench` and `bx compare`."""
+
+    adapter: str
+    suite: str
+    flags: dict
+    file_precision: dict | None
+    quantities: list[str] | tuple[str, ...]
+    filter: str | None
+    environment_variables: dict
+    project: str | None
+    run_key: str | None
+    out: str | Path | None
+    source_uri: str | None
+    build: bool
+    provider: tuple[list[str], Path] | None
+    collectors: list[dict]
+    results_dir: Path
+    case_s: float
+    order_s: float
+    config_path: Path | None
+    harness_verbosity: int = 0
+
+    def to_kwargs(self) -> dict:
+        """Return a shallow `{field: value}` mapping suitable for `**kwargs` unpacking."""
+        return {f.name: getattr(self, f.name) for f in dataclasses.fields(self)}
 
 
 def parse_target(text: str) -> tuple[str, str | None]:
@@ -109,7 +149,7 @@ def _side(
         raise SessionError(f"{'build directory' if kind == 'build' else 'working tree'} not found: {path}")
     try:
         # The environment the runner will give the harness: inherited, plus the order's variables.
-        adapters.get(harness.name).locate(path, suite, {**os.environ, **(environment_variables or {})}, timeout=timeout)
+        harness.adapter.locate(path, suite, {**os.environ, **(environment_variables or {})}, timeout=timeout)
     except Unsupported as e:
         logger.debug(
             "%s: the %s adapter refused %s: %s",
@@ -172,7 +212,7 @@ def _side(
 def _found_benchmark(harness, path: Path, suite: str, subject_source: str) -> dict | None:
     """The identity of the suite's code when it is not in the subject's checkout (see
     snapshot.benchmark_identity), else None. A suite that is a built binary is the subject's own."""
-    if not adapters.get(harness.name).SUITE_IS_SOURCE:
+    if not harness.suite_is_source:
         return None
     found = snapshot.benchmark_identity(path / suite, subject_source)
     if found is not None and not found.get("tree"):
@@ -263,7 +303,7 @@ def _harness(adapter, flags, file_precision=None, quantities=None) -> tuple:
     harness = harnesses.get(adapter)
     precision = harness.precision(harness.flags_to_precision(**(flags or {})), file_precision)
     try:
-        adapters.get(harness.name).protocol(precision)
+        harness.adapter.protocol(precision)
     except Unsupported as e:
         logger.debug(
             "the %s adapter cannot apply the precision: %s",
@@ -271,7 +311,7 @@ def _harness(adapter, flags, file_precision=None, quantities=None) -> tuple:
             " | ".join(str(problem) for problem in e.problems),
         )
         raise SessionError("; ".join(str(problem) for problem in e.problems)) from None
-    unknown = sorted(set(quantities or ()) - set(adapters.get(harness.name).QUANTITIES))
+    unknown = sorted(set(quantities or ()) - set(harness.quantities))
     if unknown:
         raise SessionError(f"{harness.name} does not report {', '.join(unknown)}")
     return harness, precision
@@ -755,11 +795,11 @@ def compare_variants(
     if rounds < 1:
         raise SessionError("--rounds must be at least 1")
     harness, precision = _harness(adapter, flags, file_precision, quantities)
-    module = adapters.get(harness.name)
-    if not hasattr(module, "workload"):
+    if not harness.supports_variants:
         raise SessionError(
             f"variants needs a parameter the benchmark declares, and {harness.name} benchmarks have none"
         )
+    module = harness.adapter
     side = _side(
         target, suite, "prepare" if build else "describe", harness, environment_variables, provider, timeout=order_s
     )
