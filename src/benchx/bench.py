@@ -132,6 +132,13 @@ def render(rows, leading=()) -> str:
     return "\n".join([lines[0], "  ".join("-" * w for w in widths), *lines[1:]])
 
 
+def split_caveats(rows) -> tuple[list[str], list[dict]]:
+    """The warnings every row carries (sorted, as `bx compare` lists them) and the rows without them, so that
+    `bx bench` says them once, above the table. A warning only some rows carry stays on those rows."""
+    common = set.intersection(*(set(r["warnings"]) for r in rows)) if rows else set()
+    return sorted(common), [{**r, "warnings": [w for w in r["warnings"] if w not in common]} for r in rows]
+
+
 def failures(rows, names=3) -> str:
     """The section under the table for the cases that were not measured: what each said, `case: message`,
     cases with the same message as one line, `message (K cases: a, b, c, …)`. Empty when none has a message

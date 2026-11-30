@@ -288,6 +288,13 @@ def test_both_sides_dirty_are_each_named():
     doc = evaluate(dirty(dirty(run(), HEAD), BASE, "benchmark_dirty"))
     assert invariants(doc) == [] and doc["local_only"] is True
     assert doc["units"][0]["caveats"] == ["baseline: dirty-benchmark-tree", "contender: dirty-subject-tree"]
+    lines = compare.render(doc).splitlines()
+    assert lines[0].startswith("run-key ")
+    first = next(i for i, line in enumerate(lines) if "caveats:" in line)
+    assert lines[first : first + 2] == [
+        "  caveats: baseline: dirty-benchmark-tree",
+        "           contender: dirty-subject-tree",  # a line a side, the labels in one column
+    ]
 
 
 def test_clean_sides_are_not_local_only():

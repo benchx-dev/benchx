@@ -433,6 +433,36 @@ def _bench_target(args) -> tuple[str, str | None, str | None]:
     return target, suite, "pyperf"
 
 
+def _compare_targets(args) -> tuple[list[str], str | None, str | None]:
+    """The targets, the suite they force (or None: --suite, then the file's), and the adapter
+    they force: the shorthand of `bx bench MODULE.py`, for each target. Without `--suite`, a
+    target that is a Python file is a module: its checkout is the target, its path in it the
+    suite, and the harness pyperf. The suite is one name for every side, so all the targets must
+    be Python files then, with the same path in their checkouts (or the same file, for variants)."""
+    modules = [t for t in args.targets if t.endswith(".py")]
+    if args.suite or not modules:
+        logger.debug("plain targets: %s, with the suite from --suite or the file's adapter.suite", args.targets)
+        return args.targets, None, None
+    if len(modules) != len(args.targets):
+        raise UsageError(
+            "a Python file is a target of the shorthand, so every target must be one; to compare trees, give --suite"
+        )
+    if args.adapter not in (None, "pyperf"):
+        raise UsageError(f"a Python file is benchmarked with pyperf, not {args.adapter}")
+    logger.debug("the Python-module shorthand: %s are benchmarked with pyperf", modules)
+    try:
+        resolved = [bench_mod.module_target(module) for module in modules]
+    except session.SessionError as e:  # `bx bench` reports it as an error in the arguments too
+        raise UsageError(str(e)) from None
+    suites = sorted({suite for _, suite in resolved})
+    if len(suites) != 1:
+        raise UsageError(
+            f"the Python files have different paths in their checkouts ({', '.join(suites)}), "
+            "and the suite is one name for every side: give the trees as targets with --suite"
+        )
+    return [target for target, _ in resolved], suites[0], "pyperf"
+
+
 def _common(cfg, args, *, forced_adapter=None, forced_suite=None) -> dict:
     """The settings `bx bench` and `bx compare` share, each from the command line,
     else the file, else its default (config.Config.pick); ConfigError when a
@@ -460,7 +490,9 @@ def _common(cfg, args, *, forced_adapter=None, forced_suite=None) -> dict:
     if args.project and args.no_project:
         raise UsageError("give --project or --no-project, not both")
     timeouts = cfg.section("timeouts")
-    adapter, adapter_source = cfg.pick_with_source(given, block.get("name"), flag="--adapter", key="adapter.name")
+    adapter, adapter_source = cfg.pick_with_source(
+        given, block.get("name"), "pyperf", flag="--adapter", key="adapter.name"
+    )
     named = block.get("name")
     if given and named and given != named:  # the file's block serves another adapter of its family
         adapter_source += f"; the file says {named}, same family"
@@ -615,9 +647,13 @@ def cmd_bench(args):
         return _refused(e)
     # What the run reports goes through the marker: stdout, by the tiers `-q` and `-qq` leave, and the log.
     rows = bench_mod.summarize(summary["files"])
-    say.out(bench_mod.render(rows), log.TABLE)
+    caveats, shown = bench_mod.split_caveats(rows)
+    say.out((f"caveats: {', '.join(caveats)}\n" if caveats else "") + bench_mod.render(shown), log.TABLE)
     _report_unmeasured(rows)
-    say.out(f"\n{summary['results']} result(s) -> {summary['out']}  (order {summary['order'][:19]})", log.SUMMARY)
+    say.out(
+        f"\n{summary['results']} result(s) -> {summary['out']}  (order {summary['order'][:19]})\nrun-key: {run_key}",
+        log.SUMMARY,
+    )
     if store is None:
         logger.info("ingest skipped (--no-ingest): the results are files only")
         return EXIT_OK
@@ -751,9 +787,8 @@ def cmd_series(args):
         logger.info("no series%s", " matches the filter" if args.workload or args.quantity else " in the store")
     for s in listed:
         estimator = json.loads(s["estimator"])["method_version"]
-        print(
-            f"{s['fingerprint'][:12]}  {s['project']}  {s['workload']}  {s['quantity']} [{s['unit']}]  est={estimator}"
-        )
+        unit = "" if s["unit"] == "1" else f" [{s['unit']}]"  # a dimensionless quantity has no unit to write
+        print(f"{s['fingerprint'][:12]}  {s['project']}  {s['workload']}  {s['quantity']}{unit}  est={estimator}")
     return EXIT_OK
 
 
@@ -820,7 +855,8 @@ def cmd_head(args):
         return EXIT_OK
     cells = []
     for r in rows:
-        median = f"{r['median']:.6g} {r['unit']}" if r["median"] is not None else "-"
+        unit = "" if r["unit"] == "1" else f" {r['unit']}"  # a dimensionless quantity has no unit to write
+        median = f"{r['median']:.6g}{unit}" if r["median"] is not None else "-"
         started = r["started_at"].strftime("%Y-%m-%d %H:%M:%S")
         labels = f"  {r['labels']}" if r["labels"] else ""
         codes = warning_codes(json.loads(r["document"]))  # such as dirty-subject-tree, as `--table` shows them
@@ -838,6 +874,9 @@ def cmd_head(args):
                 f"{r['project']}{labels}",
             )
         )
+    if cells:  # the names of the columns above them, `row` right-aligned as its numbers are
+        names = ("started", "run-key", "workload", "quantity", "status", "median", "revision", "project")
+        cells.insert(0, (f"{'row':>5}", *names))
     widths = [max([len(cell[i]) for cell in cells], default=0) for i in range(len(cells[0]))] if cells else []
     for cell in cells:
         print("  ".join(text.ljust(width) for text, width in zip(cell, widths)).rstrip())
@@ -1000,11 +1039,12 @@ def _read(cfg, args, policy, sources):
 def _measure(cfg, args, policy, sources):
     """The workbench's session loop: run both sides, deliver, compare."""
     try:  # the check phase: nothing has run, and no folder exists yet
-        settings = _common(cfg, args)
+        targets, forced_suite, forced_adapter = _compare_targets(args)
+        settings = _common(cfg, args, forced_adapter=forced_adapter, forced_suite=forced_suite)
         session.check_harness(
             settings["adapter"], settings["flags"], settings["file_precision"], settings["quantities"]
         )
-        _needs_provider(cfg, *args.targets)
+        _needs_provider(cfg, *targets)
         rounds, rounds_source = cfg.pick_with_source(
             args.rounds, cfg.section("compare").get("rounds"), session.ROUNDS, flag="--rounds", key="compare.rounds"
         )
@@ -1038,7 +1078,7 @@ def _measure(cfg, args, policy, sources):
     try:
         if policy["profile"] == "variants":
             doc = session.compare_variants(
-                *args.targets,
+                *targets,
                 rounds=rounds,
                 store=store,
                 parameter=args.vary,
@@ -1050,7 +1090,7 @@ def _measure(cfg, args, policy, sources):
             )
         else:
             doc = session.compare_targets(
-                *args.targets, rounds=rounds, store=store, label=label, progress=say.info, **policy, **settings
+                *targets, rounds=rounds, store=store, label=label, progress=say.info, **policy, **settings
             )
     except runner.Refused as e:
         return _refused(e)
@@ -1238,7 +1278,7 @@ def _add_target_options(parser, command):
     """The options `bx bench` and `bx compare` (measure mode) share: the harness,
     its suite and cases, its precision flags, and where the results go."""
     parser.add_argument(
-        "--adapter", choices=sorted(harnesses.HARNESSES), help="the harness (default: adapter.name; required)"
+        "--adapter", choices=sorted(harnesses.HARNESSES), help="the harness (default: adapter.name, else pyperf)"
     )
     parser.add_argument(
         "--suite",
@@ -1508,7 +1548,13 @@ def main(argv=None):
         "benchmark parameter (--vary), as in TARGET --profile variants --suite NAME "
         "--rounds R.",
     )
-    p.add_argument("targets", nargs="*", metavar="TARGET", help="measure mode: BASELINE CONTENDER (variants: TARGET)")
+    p.add_argument(
+        "targets",
+        nargs="*",
+        metavar="TARGET",
+        help="measure mode: BASELINE CONTENDER (variants: TARGET); with no --suite, Python files "
+        "(as in bx bench MODULE.py): each one's checkout is the target, its path the suite",
+    )
     p.add_argument("--profile", choices=list(compare_mod.PROFILES), help="default: compare.profile")
     p.add_argument(
         "--vary",

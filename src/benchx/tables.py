@@ -75,8 +75,9 @@ def human(value, spread, unit) -> str:
     spread to 1. Any other unit is written after the number."""
     if value is None or value != value:
         return "n/a"
-    if unit != "s":
-        return _float(value, 3) + (f"±{_float(spread, 1, 2)}" if spread is not None else "") + f" {unit}"
+    if unit != "s":  # a dimensionless quantity (unit `1`) has no unit to write
+        shown = _float(value, 3) + (f"±{_float(spread, 1, 2)}" if spread is not None else "")
+        return shown if unit == "1" else f"{shown} {unit}"
     scale = spread if value == 0 and spread is not None else value
     units = TIME_UNITS if scale != 0 else (("s", 1), ("m", 60))
     for (name, size), (_, bigger) in zip(units, units[1:]):

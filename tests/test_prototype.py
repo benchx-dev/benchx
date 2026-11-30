@@ -253,7 +253,7 @@ def test_revisions_labels_a_dirty_side_local_only(repo, tmp):
     assert {"contender: dirty-subject-tree", "contender: dirty-benchmark-tree"} <= caveats
     assert not any(c.startswith("baseline:") for c in caveats)  # the clean side is not named
     shown = compare.render(doc)
-    assert "[local-only]" in shown and "contender: dirty-subject-tree" in shown
+    assert "[local-only]" in shown and "contender: dirty-benchmark-tree, dirty-subject-tree" in shown
 
 
 @requires_pyarrow
@@ -336,8 +336,12 @@ def test_head_and_history_show_the_dirty_warnings(repo, tmp, capsys):
     assert cli.main(["head", "--table"]) == cli.EXIT_OK
     assert marker in capsys.readouterr().out
     assert cli.main(["head", "-n", "50"]) == cli.EXIT_OK
-    rows = capsys.readouterr().out.splitlines()[1:]
+    header, *rows = capsys.readouterr().out.splitlines()[1:]
     assert any(marker in row for row in rows) and any(marker not in row for row in rows)
+    names = ["row", "started", "run-key", "workload", "quantity", "status", "median", "revision", "project"]
+    assert header.split() == names and header.index("run-key") == rows[0].index("listed")  # over its column
+    loads = [row.split() for row in rows if "load-average" in row]  # dimensionless: the median has no unit
+    assert loads and all(cells[-4] == "success" for cells in loads)
     series = [
         x for x in store.series(workload=QUIET, quantity="wall-time") if json.loads(x["estimator"]) == identity.MEDIAN
     ]
