@@ -647,7 +647,8 @@ def cmd_bench(args):
         return _refused(e)
     # What the run reports goes through the marker: stdout, by the tiers `-q` and `-qq` leave, and the log.
     rows = bench_mod.summarize(summary["files"])
-    say.out(bench_mod.render(rows), log.TABLE)
+    caveats, shown = bench_mod.split_caveats(rows)
+    say.out((f"caveats: {', '.join(caveats)}\n" if caveats else "") + bench_mod.render(shown), log.TABLE)
     _report_unmeasured(rows)
     say.out(
         f"\n{summary['results']} result(s) -> {summary['out']}  (order {summary['order'][:19]})\nrun-key: {run_key}",

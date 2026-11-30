@@ -9,6 +9,7 @@ from benchx.identity import normalize_remote
 
 pytest.importorskip("pyperf")
 
+from benchx import bench as bench_mod
 from benchx import cli, config, core, harnesses, session
 from benchx.errors import SessionError
 from benchx.store import Store
@@ -90,6 +91,24 @@ def test_bench_command_runs_and_ingests(tree, capsys):
     assert [d["coordinates"]["workload"]["name"] for d in results] == ["bench_a"]
     order = json.loads(next((tree / "results" / "cli").glob("workorder-*.json")).read_text())
     assert levels(order["precision"]) == {"process": 2, "value": 2}
+
+
+def test_the_warnings_every_case_carries_are_said_once_above_the_table(tree, capsys):
+    assert cli.main(["bench", "mod.py", "bench_a", "bench_b", "--run-key", "cav", *FAST]) == cli.EXIT_OK
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0] == "caveats: dirty-benchmark-tree, dirty-subject-tree"  # the fixture's tree is dirty
+    assert lines[1].startswith("case ") and "[" not in "\n".join(lines[1:5])  # not in the status column
+
+
+def test_a_warning_only_some_cases_carry_stays_on_their_rows():
+    rows = [
+        {"case": "a", "warnings": ["dirty-subject-tree", "dirty-benchmark-tree"]},
+        {"case": "b", "warnings": ["dirty-subject-tree", "dirty-benchmark-tree", "setup-per-call-unbatched"]},
+    ]
+    caveats, shown = bench_mod.split_caveats(rows)
+    assert caveats == ["dirty-benchmark-tree", "dirty-subject-tree"]
+    assert [r["warnings"] for r in shown] == [[], ["setup-per-call-unbatched"]]
+    assert bench_mod.split_caveats([]) == ([], [])
 
 
 def test_a_function_with_params_is_named_by_itself_or_by_one_combination(tree, capsys):
