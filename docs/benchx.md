@@ -60,7 +60,7 @@ bx bench PATH --adapter asv [CASE …] [--filter REGEX] [--tree DIR] [...]
 
 # measure mode: run both sides, then compare
 bx compare BASELINE CONTENDER --profile revisions|environments
-           [--adapter pyperf|google-benchmark]                  # default pyperf
+           [--adapter pyperf|asv|google-benchmark]              # default adapter.name, else pyperf
            --suite NAME [--filter REGEX] [--quantity wall-time]
            [--rounds 6] [-e NAME=VALUE ...] [--repetitions N] [--min-time S]
            [--project P] [--label NAME=BASE,CONTENDER]
@@ -78,9 +78,9 @@ bx compare MODULE.py --profile variants --rounds R [--vary NAME] [...]
 bx compare --run-key KEY --profile revisions|environments|variants --baseline VALUE
            [--label NAME] [--vary NAME] [--results DIR] [--k 3] [--json | --tables [--all]]
 
-# low-level command: run a handwritten work oreder
-bx run <order.json> [--out DIR] [--no-ingest]
-                                         # runner + Google Benchmark adapter → result files → local store
+# low-level command: run a handwritten work order
+bx run <order.json> [--out DIR] [--no-ingest] [--allow-collectors]
+                                         # runner + the order's adapter → result files → local store
 
 bx ingest <dir|file>                     # result files and work orders → the local store
 bx series [--workload … --quantity …]    # list series
@@ -108,7 +108,7 @@ bx config show                           # what benchx.conf.json and the default
 working directory; its directory is the root) says how the project is measured: the
 `provider`, the `project` name and `source`, an `adapter` block (`name`, `suite`,
 `quantities`, `precision`), `environment_variables`, `timeouts`, `paths` for the store
-and the results (by default `store.parquet` and `results/` in the root), the
+and the results (by default `store.parquet`, or `store.jsonl` without pyarrow, and `results/` in the root), the
 comparator's `compare` policy, and the log (`logging`, `log_level`: see "The log" below). Every value is the command line's, else the file's, else a
 built-in default; a required one (`adapter.name`, `adapter.suite`, the target, and for
 `bx compare` the profile) that has none is a hard failure that names the
@@ -207,7 +207,7 @@ functions are exact case names. `bx compare` takes the same shorthand for each t
 there is no `--suite`: every target is then a Python file, and the files have the same path
 in their checkouts, since the suite is one name for all the sides. `bx run` is the layer underneath: it executes a finished
 order, so `bx run results/KEY/orders/order.json` replays any bench run.
-[`examples/pyperf-suite`](examples/pyperf-suite.md) is a runnable walk-through.
+[`examples/pyperf-suite`](https://benchx.dev/examples/pyperf-suite/) is a runnable walk-through.
 
 Environments that cannot share a process, such as two venvs with different numpy versions, are
 measured by separate `bx bench` calls that share a `--run-key`; `--label NAME=VALUE`, `--round R[/N]`
@@ -315,7 +315,7 @@ outside the checkout is identified by one file): put it inside the checkout.
   codes `malformed`, `idempotency-conflict`, `unit-conflict`, `identity-violation`, and
   `attempt-conflict`. Each result is one row: the canonical document, the work order it references,
   and the store's derived columns (plus the typed message columns of
-  [`measurement-result-parquet.md`](design/measurement-result-parquet.md) in Parquet). Entities
+  [`measurement-result-parquet.md`](https://benchx.dev/design/measurement-result-parquet/) in Parquet). Entities
   and series are computed from the rows on query, under the identity policy in `benchx/identity.py`:
   the default of `schemas/identity-policy/0.1.0` with the benchmark's revision ignored. Every
   accepting ingest rewrites the file atomically.
@@ -391,8 +391,8 @@ $ .venv/bin/python -m pytest tests                 # fake Google Benchmark binar
 `tests/test_e2e_numpy_revisions.py` is an end-to-end test that builds NumPy with
 `spin` and compares two tags in one `bx compare`. It is skipped unless
 `BENCHX_E2E_NUMPY` (a numpy git checkout) and `BENCHX_E2E_EXAMPLE` (the
-`numpy-revisions` example directory) are set and `spin` is on the PATH; it also
-needs the project-file entries of PR #65 and PR #71. `BENCHX_E2E_WORKTREES`
+`numpy-revisions` example directory, kept in `benchx_user`) are set and `spin` is
+on the PATH. `BENCHX_E2E_WORKTREES`
 keeps the builds between runs, `BENCHX_E2E_REVISIONS` picks the two tags,
 `BENCHX_E2E_SPIN_EXAMPLE` (the `numpy-spin` example directory) adds a single-run
 scenario, and the test's docstring has the rest.

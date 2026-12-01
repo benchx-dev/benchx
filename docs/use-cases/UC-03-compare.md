@@ -2,7 +2,8 @@
 
 | | |
 |---|---|
-| **Status** | draft |
+| **Status** | accepted |
+| **Implemented as** | `bx compare BASELINE CONTENDER --profile revisions`, with each side a prepared target (`BUILD_DIR[:SOURCE_DIR]` or `@CONFIG`, the project's target provider) (`tests/test_session.py`, `tests/test_e2e_numpy_revisions.py`). The `spin bench --compare` output in §4 is the front end's, sketched before the implementation. |
 | **Owner** | Maanas Arora |
 | **Last updated** | |
 | **Related** | |

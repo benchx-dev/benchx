@@ -2,7 +2,8 @@
 
 | | |
 |---|---|
-| **Status** | draft |
+| **Status** | accepted |
+| **Implemented as** | one `bx bench --run-key K --label env=VALUE --round R --slot S` call per environment per round, then `bx compare --run-key K --profile environments --label env --baseline VALUE` (`tests/test_uc04.py`, `examples/numpy-venvs` in [benchx_examples](https://github.com/benchx-dev/benchx_examples)). The `benchx new-session` / `compare-environments` commands and the minimum estimator in §4 and §7 predate the implementation. |
 | **Owner** | MarcoGorelli |
 | **Last updated** | 2026-09-10 |
 | **Related** | [UC-01](UC-01-short-slug.md) (each single-environment run reuses the UC-01 workflow) |
