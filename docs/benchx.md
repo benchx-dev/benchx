@@ -67,7 +67,7 @@ bx compare BASELINE CONTENDER --profile revisions|environments
            [--run-key KEY] [--out DIR] [--no-build] [--no-ingest] [--k 3] [--min-rounds 4] [--json | --tables [--all]]
 
 # measure mode, one target: alternate the two values of a benchmark parameter
-bx compare TARGET --profile variants --adapter pyperf|asv --suite NAME [--rounds 6]
+bx compare TARGET --profile variants [--adapter pyperf|asv] --suite NAME [--rounds 6]
            [--vary NAME] [--baseline VALUE] [--filter REGEX] [...]  # the options above, except --label
 
 # the shorthand of bx bench MODULE.py, in measure mode: Python files, no --suite, pyperf
@@ -110,7 +110,7 @@ working directory; its directory is the root) says how the project is measured: 
 `quantities`, `precision`), `environment_variables`, `timeouts`, `paths` for the store
 and the results (by default `store.parquet`, or `store.jsonl` without pyarrow, and `results/` in the root), the
 comparator's `compare` policy, and the log (`logging`, `log_level`: see "The log" below). Every value is the command line's, else the file's, else a
-built-in default; a required one (`adapter.name`, `adapter.suite`, the target, and for
+built-in default; a required one (`adapter.suite`, the target, and for
 `bx compare` the profile) that has none is a hard failure that names the
 flag and the key. `--rounds` defaults to 6 and `--min-rounds` to 4: with fewer paired rounds the
 k = 3 threshold flags too many no-op changes (#126). `--no-project` makes one run ad hoc whatever the file's `project` says.
@@ -230,8 +230,8 @@ bench_truncate.params = ["baseline", "variant"]
 bench_truncate.param_names = ["role"]
 ```
 
-One command alternates the two values over the rounds and compares them (`adapter.name` in
-`benchx.conf.json` makes `--adapter` optional):
+One command alternates the two values over the rounds and compares them (`--adapter`
+defaults to `adapter.name` in `benchx.conf.json`, else pyperf):
 
 ```console
 $ bx compare . --profile variants --adapter pyperf --suite bench_suite.py

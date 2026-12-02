@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Status** | accepted |
-| **Implemented as** | `bx bench` (pyperf, asv or Google Benchmark). Each parameter combination is its own case, with its values in `workload.parameters` (see §12, question 2). |
+| **Implemented as** | `bx bench` (pyperf, asv or Google Benchmark). Under pyperf and asv each parameter combination is its own case, with its values in `coordinates.workload.parameters` (see §12, question 2). |
 | **Owner** | |
 | **Last updated** | |
 | **Related** |  |
@@ -143,8 +143,9 @@ measurements to take (CPU time, GPU time, peak memory), how to take measurements
 (how to synchronize the device) etc: in the benchmark itself, in a per-session config,
 in a per-project config?
 
-2. *Resolved:* each combination is a separate case of one workload, with its values
-in `workload.parameters` (`benchmark-result-schema.md`).
+2. *Resolved* for pyperf and asv: each combination is a separate case of one workload,
+with its values in `coordinates.workload.parameters` (`benchmark-result-schema.md` §4.1).
+Google Benchmark keeps them in the case name, as the harness reports it.
 For a parametrized benchmark, when is parametrization resolved? In other words,
 if a benchmark `time_foo` is parametrized with `(size, module)` for `size` being `[10, 100]` and module being `[numpy, cupy]`, for the schema, is it a single benchmark with four parameter variants, or is it a collection of four individual entries, `time_foo[10-numpy]`, `time_foo[10-cupy]`, `time_foo[100-numpy]` and `time_foo[100-cupy]`.
 
