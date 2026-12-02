@@ -47,6 +47,8 @@ Standalone, runnable examples of local usage live in a separate repository,
 
 - `examples/numpy-venvs` — cross-environment comparison across two virtual
   environments ([UC-04](use-cases/UC-04-cross-env.md)).
+- `examples/numpy-spin` -- NumPy built with `spin` and a target provider: a benchmark
+  tracked over a series of commits, and one varied by an environment variable.
 - `examples/pandas-asv` -- cross-environment comparison run of a specific benchmark
   from the pandas ASV suite. Also shows how to run existing ASV benchmarks.
 - `examples/arrow/demo/run.sh` — CMake + Google Benchmark walkthrough covering

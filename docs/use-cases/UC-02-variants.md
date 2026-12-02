@@ -2,7 +2,8 @@
 
 | | |
 |---|---|
-| **Status** | draft |
+| **Status** | accepted |
+| **Implemented as** | `bx compare TARGET --profile variants --suite NAME --vary PARAM`, or one `bx bench --run-key K --round R --slot S` call per value per round followed by `bx compare --run-key K --profile variants --baseline VALUE` (`tests/test_uc02.py`, [`examples/matmul-params`](../examples/matmul-params.md)). The two functions are two values of one benchmark parameter; the verdict uses the `benchx/paired-relative` method (comparator §4.4), not the minimum and fixed margin sketched in §4 and §7, which predate the implementation. |
 | **Owner** | MarcoGorelli |
 | **Last updated** | 2026-09-09 |
 | **Related** | |
