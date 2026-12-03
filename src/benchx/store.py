@@ -17,11 +17,13 @@ import json
 import logging
 import os
 import statistics
+import tempfile
 import time
 from datetime import datetime
 from pathlib import Path
 
 from . import core, identity
+from ._pyarrow import require_pyarrow
 from .projection import Projection
 from .results import ingest_documents, store_project, sweep_paths, warning_codes
 
@@ -33,16 +35,7 @@ def _is_json_path(path: Path) -> bool:
 
 
 def _require_pyarrow():
-    try:
-        import pyarrow as pa
-        import pyarrow.parquet as pq
-    except ModuleNotFoundError as exc:
-        if exc.name and exc.name.split(".")[0] == "pyarrow":
-            raise ModuleNotFoundError(
-                "Parquet store requires pyarrow; install it with `pip install 'benchx[parquet]'`.",
-                name="pyarrow",
-            ) from exc
-        raise
+    pa, pq = require_pyarrow("Parquet store")
     from . import parquet
 
     return pa, pq, parquet
@@ -107,28 +100,35 @@ class Store:
                     }
                 )
             return out
-        table = self._table(
-            [
-                "producer",
-                "ingest_key",
-                "attempt_key",
-                "payload_sha256",
-                "attempt_signature",
-                "store_project",
-                "measurement",
-            ]
-        )
+        cols = [
+            "producer.name",
+            "ingest_key",
+            "attempt_key",
+            "payload_sha256",
+            "attempt_signature",
+            "store_project",
+            "measurement.quantity.name",
+            "measurement.quantity.unit",
+        ]
+        table = self._table(cols)
         if table is None:
             return []
-        producers = table.column("producer").combine_chunks().field("name").to_pylist()
-        quantity = table.column("measurement").combine_chunks().field("quantity")
-        rest = table.select(
-            ["ingest_key", "attempt_key", "payload_sha256", "attempt_signature", "store_project"]
-        ).to_pylist()
+        producers, ingest_keys, attempt_keys, payloads, signatures, projects, quantities, units = (
+            table.column(i).to_pylist() for i in range(len(cols))
+        )
         return [
-            dict(row, producer=p, quantity=q, unit=u)
-            for row, p, q, u in zip(
-                rest, producers, quantity.field("name").to_pylist(), quantity.field("unit").to_pylist()
+            {
+                "producer": p,
+                "ingest_key": ik,
+                "attempt_key": ak,
+                "payload_sha256": ps,
+                "attempt_signature": sig,
+                "store_project": sp,
+                "quantity": q,
+                "unit": u,
+            }
+            for p, ik, ak, ps, sig, sp, q, u in zip(
+                producers, ingest_keys, attempt_keys, payloads, signatures, projects, quantities, units
             )
         ]
 
@@ -138,15 +138,18 @@ class Store:
             found = docs if run_key is None else [d for d in docs if d["provenance"]["run_key"] == run_key]
             logger.debug("documents(%s): %d of %d stored document(s)", run_key, len(found), len(docs))
             return found
-        table = self._table(["provenance", "document"])
+        if run_key is None:
+            table = self._table(["document"])
+            if table is None:
+                return []
+            found = [json.loads(text) for text in table.column(0).to_pylist()]
+            logger.debug("documents(%s): %d of %d stored document(s)", run_key, len(found), table.num_rows)
+            return found
+        table = self._table(["provenance.run_key", "document"])
         if table is None:
             return []
-        run_keys = table.column("provenance").combine_chunks().field("run_key").to_pylist()
-        found = [
-            json.loads(text)
-            for r, text in zip(run_keys, table.column("document").to_pylist())
-            if run_key is None or r == run_key
-        ]
+        run_keys = table.column(0).to_pylist()
+        found = [json.loads(text) for r, text in zip(run_keys, table.column(1).to_pylist()) if r == run_key]
         logger.debug("documents(%s): %d of %d stored document(s)", run_key, len(found), len(run_keys))
         return found
 
@@ -213,14 +216,26 @@ class Store:
                     }
                 )
             return len(all_rows), rows[::-1]
-        table = self._table(
-            ["ingest_key", "revision", "coordinates", "measurement", "provenance", "store_project", "document"]
-        )
+        cols = [
+            "store_project",
+            "coordinates.workload.name",
+            "measurement.kind",
+            "provenance.started_at",
+            "provenance.run_key",
+            "measurement.quantity.name",
+            "measurement.quantity.unit",
+            "measurement.status",
+            "measurement.observations",
+            "revision.key",
+            "provenance.labels",
+            "document",
+        ]
+        table = self._table(cols)
         if table is None:
             return 0, []
-        projects = table.column("store_project").to_pylist()
-        names = table.column("coordinates").combine_chunks().field("workload").field("name").to_pylist()
-        kinds = table.column("measurement").combine_chunks().field("kind").to_pylist()
+        projects = table.column(0).to_pylist()
+        names = table.column(1).to_pylist()
+        kinds = table.column(2).to_pylist()
         kept = [
             i
             for i, (pr, name, kind) in enumerate(zip(projects, names, kinds))
@@ -231,23 +246,27 @@ class Store:
         kept = kept[max(0, len(kept) - n) :]
         if not kept:
             return table.num_rows, []
+        sub = table.take(kept)
+        col_lists = [sub.column(i).to_pylist() for i in range(len(cols))]
         rows = []
-        for position, row in zip(kept, table.take(kept).to_pylist()):
-            values = [o["value"] for o in row["measurement"]["observations"] or []]
+        for position, (pr, name, _kind, started_at, run_key, qname, qunit, status, obs, rev_key, labels, doc) in zip(
+            kept, zip(*col_lists)
+        ):
+            values = [o["value"] for o in obs or []]
             rows.append(
                 {
                     "row": position,
-                    "started_at": row["provenance"]["started_at"],
-                    "run_key": row["provenance"]["run_key"],
-                    "project": row["store_project"],
-                    "workload": row["coordinates"]["workload"]["name"],
-                    "quantity": row["measurement"]["quantity"]["name"],
-                    "unit": row["measurement"]["quantity"]["unit"],
-                    "status": row["measurement"]["status"],
+                    "started_at": started_at,
+                    "run_key": run_key,
+                    "project": pr,
+                    "workload": name,
+                    "quantity": qname,
+                    "unit": qunit,
+                    "status": status,
                     "median": statistics.median(values) if values else None,
-                    "revision": row["revision"]["key"],
-                    "labels": row["provenance"]["labels"],
-                    "document": row["document"],
+                    "revision": rev_key,
+                    "labels": labels,
+                    "document": doc,
                 }
             )
         return table.num_rows, rows[::-1]
@@ -332,24 +351,12 @@ class Store:
         if existing and not existing.endswith("\n"):
             existing += "\n"
         appended = "".join(json.dumps(row, separators=(",", ":"), ensure_ascii=False) + "\n" for row in new_rows)
-        tmp = self.path.with_name(f".{self.path.name}.tmp")
-        try:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            with open(tmp, "w", encoding="utf-8") as f:
-                f.write(existing)
-                f.write(appended)
-                f.flush()
-                os.fsync(f.fileno())
-            os.replace(tmp, self.path)
-        except OSError as e:  # disk full, permissions: the results are still in their files
-            logger.error(
-                "cannot write %s (%d row(s) were to be added): %s; a partial %s may be left behind",
-                self.path,
-                len(new_rows),
-                e.strerror or e,
-                tmp,
-            )
-            raise
+        _atomic_write(
+            self.path,
+            len(new_rows),
+            "w",
+            lambda f: (f.write(existing), f.write(appended)),
+        )
         logger.debug(
             "wrote %s: %d row(s) added to %d, %.2f s", self.path, len(new_rows), old_count, time.monotonic() - started
         )
@@ -361,35 +368,44 @@ class Store:
         # Rows written under an older message schema are carried over, with
         # nulls in any column or nested field the schema has since gained.
         table = new if old is None else self._pa.concat_tables([old, new], promote_options="permissive")
-        if old is not None and logger.isEnabledFor(logging.DEBUG):
-            before, after = _fields(old.schema, self._pa), _fields(table.schema, self._pa)
-            added = sorted(set(after) - set(before))
-            widened = sorted(
-                f"{path}: {before[path]} to {after[path]}" for path in before if before[path] != after[path]
-            )
-            if added or widened:  # permissive promotion adds nested fields and widens types, not only columns
-                logger.debug(
-                    "%s: the schema was promoted: added %s; widened %s",
+        if old is not None:
+            old_uri = (old.schema.metadata or {}).get(b"benchx.schema_uri")
+            new_uri = (new.schema.metadata or {}).get(b"benchx.schema_uri")
+            if old_uri and new_uri and old_uri != new_uri:
+                logger.warning(
+                    "%s: appending schema %s to store written under %s",
                     self.path,
-                    ", ".join(added) or "nothing",
-                    ", ".join(widened) or "nothing",
+                    new_uri.decode(errors="replace"),
+                    old_uri.decode(errors="replace"),
                 )
-        tmp = self.path.with_name(f".{self.path.name}.tmp")
-        try:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            self._pq.write_table(table.replace_schema_metadata(new.schema.metadata), tmp, compression="zstd")
-            with open(tmp, "rb") as f:
-                os.fsync(f.fileno())
-            os.replace(tmp, self.path)
-        except OSError as e:  # disk full, permissions: the results are still in their files
-            logger.error(
-                "cannot write %s (%d row(s) were to be added): %s; a partial %s may be left behind",
-                self.path,
-                new.num_rows,
-                e.strerror or e,
-                tmp,
-            )
-            raise
+            before = _fields(old.schema, self._pa)
+            new_fields = _fields(new.schema, self._pa)
+            removed = sorted(set(before) - set(new_fields))
+            if removed:
+                logger.warning(
+                    "%s: store has field(s) absent from the current schema (null in new rows): %s",
+                    self.path,
+                    ", ".join(removed),
+                )
+            if logger.isEnabledFor(logging.DEBUG):
+                after = _fields(table.schema, self._pa)
+                added = sorted(set(after) - set(before))
+                widened = sorted(
+                    f"{path}: {before[path]} to {after[path]}" for path in before if before[path] != after[path]
+                )
+                if added or widened:  # permissive promotion adds nested fields and widens types, not only columns
+                    logger.debug(
+                        "%s: the schema was promoted: added %s; widened %s",
+                        self.path,
+                        ", ".join(added) or "nothing",
+                        ", ".join(widened) or "nothing",
+                    )
+        _atomic_write(
+            self.path,
+            new.num_rows,
+            "wb",
+            lambda f: self._pq.write_table(table.replace_schema_metadata(new.schema.metadata), f, compression="zstd"),
+        )
         logger.debug(
             "wrote %s: %d row(s) added to %d, %.2f s",
             self.path,
@@ -397,6 +413,31 @@ class Store:
             old.num_rows if old else 0,
             time.monotonic() - started,
         )
+
+
+def _atomic_write(path: Path, row_count: int, mode: str, write_fn) -> None:
+    """Write via a sibling temp file, fsync, and replace atomically, cleaning up on failure."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    kwargs = {"encoding": "utf-8"} if "b" not in mode else {}
+    tmp: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode=mode, dir=path.parent, prefix=f".{path.name}.", suffix=".tmp", delete=False, **kwargs
+        ) as f:
+            tmp = Path(f.name)
+            write_fn(f)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except OSError as e:  # disk full, permissions: the results are still in their files
+        if tmp is not None:
+            tmp.unlink(missing_ok=True)
+        logger.error("cannot write %s (%d row(s) were to be added): %s", path, row_count, e.strerror or e)
+        raise
+    except BaseException:
+        if tmp is not None:
+            tmp.unlink(missing_ok=True)
+        raise
 
 
 def _fields(schema, pa) -> dict[str, str]:
@@ -407,6 +448,8 @@ def _fields(schema, pa) -> dict[str, str]:
         if pa.types.is_struct(kind):
             for child in kind:
                 walk(f"{prefix}.{child.name}", child.type)
+        elif pa.types.is_list(kind) or pa.types.is_large_list(kind):
+            walk(f"{prefix}[]", kind.value_type)
         else:
             found[prefix] = str(kind)
 

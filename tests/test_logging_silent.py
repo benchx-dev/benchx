@@ -239,7 +239,7 @@ def test_the_store_says_what_it_swept_what_it_refused_and_what_it_read(session, 
     store_path = config.load(tmp).store_path
     with caplog.at_level(logging.DEBUG, logger="benchx"):
         Store(store_path).documents("S")
-    read_needle = " row(s), provenance, document" if HAS_PYARROW else " row(s)"
+    read_needle = " row(s), provenance.run_key, document" if HAS_PYARROW else " row(s)"
     assert any("read " in m and read_needle in m for _, m in records(caplog))
     assert any(m.startswith("documents(S): ") for _, m in records(caplog))
     absent_path = tmp / ("absent.parquet" if HAS_PYARROW else "absent.jsonl")

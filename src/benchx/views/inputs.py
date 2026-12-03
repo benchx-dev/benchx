@@ -22,7 +22,9 @@ from pathlib import Path
 import rfc8785
 
 from .. import identity, projection
+from .._pyarrow import require_pyarrow as _require_pyarrow
 from ..results import MemoryStore
+from ..store import JSON_SUFFIXES
 
 UTC = dt.UTC
 _HEX_RE = re.compile(r"^[0-9a-fA-F]{7,40}$")
@@ -58,20 +60,6 @@ def short_sha(sha: str) -> str:
         base, tree = sha.split("-dirty-", 1)
         return f"{base[:7]}+dirty-{tree[:4]}"
     return sha[:12]
-
-
-def _require_pyarrow(feature: str = "Parquet view support"):
-    try:
-        import pyarrow as pa
-        import pyarrow.parquet as pq
-    except ModuleNotFoundError as exc:
-        if exc.name and exc.name.split(".")[0] == "pyarrow":
-            raise ModuleNotFoundError(
-                f"{feature} requires pyarrow; install it with `pip install 'benchx[parquet]'`.",
-                name="pyarrow",
-            ) from exc
-        raise
-    return pa, pq
 
 
 def parse_time(value) -> dt.datetime | None:
@@ -609,7 +597,7 @@ def read_store(store_path: str | Path, *, repo: Path | None = None) -> tuple[lis
     path = check_local_path(store_path)
     if not path.is_file():
         raise ViewError(f"store not found: {path}")
-    if path.suffix.lower() in (".jsonl", ".json", ".ndjson"):
+    if path.suffix.lower() in JSON_SUFFIXES:
         raw_points = _read_jsonl_points(path, distinguish_dirty=True)
     else:
         _require_pyarrow("reading a Parquet store")

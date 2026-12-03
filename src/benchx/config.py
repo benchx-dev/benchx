@@ -18,14 +18,13 @@ that names the flag and the key (`Config.pick`).
 """
 
 import copy
-import importlib.util
 import json
 import os
-import sys
 from dataclasses import dataclass
 from pathlib import Path
 
 from . import adapters, core
+from ._pyarrow import has_pyarrow
 from .core import loader
 
 CONFIG_FILE = "benchx.conf.json"
@@ -39,13 +38,6 @@ DEFAULT_RESULTS = "results"
 REQUIRED = object()
 
 
-def _has_pyarrow() -> bool:
-    """Whether pyarrow is importable, without importing it."""
-    if "pyarrow" in sys.modules:
-        return sys.modules["pyarrow"] is not None
-    return importlib.util.find_spec("pyarrow") is not None
-
-
 def _default_store_in(directory: Path) -> Path:
     """Pick the default store file in `directory`: keep whichever already exists
     (preferring Parquet so an existing Parquet store is never silently split into
@@ -56,7 +48,7 @@ def _default_store_in(directory: Path) -> Path:
     jsonl_path = directory / DEFAULT_JSON_STORE
     if jsonl_path.exists():
         return jsonl_path
-    return parquet_path if _has_pyarrow() else jsonl_path
+    return parquet_path if has_pyarrow() else jsonl_path
 
 
 class ConfigError(Exception):

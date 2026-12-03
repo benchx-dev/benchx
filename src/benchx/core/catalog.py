@@ -118,14 +118,19 @@ def _format_checker(schema: dict) -> FormatChecker:
     return checker
 
 
+def schema(kind: str, version: str) -> dict | None:
+    """The raw JSON Schema dict for `kind` at `version`, without building a validator."""
+    named = release(kind, version)
+    return _read(kind, named) if named else None
+
+
 @cache
 def lookup(kind: str, version: str) -> Draft202012Validator | None:
-    named = release(kind, version)
-    schema = _read(kind, named) if named else None
-    if schema is None:
+    schema_doc = schema(kind, version)
+    if schema_doc is None:
         return None
 
-    return Draft202012Validator(schema, format_checker=_format_checker(schema), registry=_registry())
+    return Draft202012Validator(schema_doc, format_checker=_format_checker(schema_doc), registry=_registry())
 
 
 @cache

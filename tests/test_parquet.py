@@ -4,7 +4,8 @@ import hashlib
 import importlib.util
 import json
 import re
-from datetime import datetime
+import sys
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -13,9 +14,11 @@ import rfc8785
 pa = pytest.importorskip("pyarrow")
 import pyarrow.parquet as pq
 
-from benchx import parquet
+from benchx import _pyarrow, core, parquet
+from benchx import store as store_mod
 from benchx.core import loader
 from benchx.core.catalog import SCHEMAS
+from benchx.results import ingest_documents
 
 EXAMPLES = sorted((SCHEMAS / "measurement-result" / "0.1.0" / "examples").glob("*.json"))
 # The tool lives in the checkout, not the package, so an installed copy skips its tests.
@@ -166,6 +169,13 @@ def closed(json_type):
     [
         {"const": True},
         {"enum": ["a", 1]},
+        {"enum": []},
+        {},
+        {"type": "null"},
+        {"type": "array"},
+        {"$ref": "https://example.com/external.json"},
+        {"$ref": "#/$defs/missing"},
+        {"anyOf": [{"type": "string"}, {"type": "integer"}]},
         {"oneOf": [{"type": "string"}, {"type": "integer"}]},
         {"oneOf": [closed("string"), closed("integer")]},
         {"oneOf": [closed("string"), {"type": "object", "properties": {"y": {"type": "string"}}}]},  # open
@@ -173,12 +183,229 @@ def closed(json_type):
         {"oneOf": [{"type": "string"}, closed("string")]},  # a bare value that is not a number
         {"oneOf": [{"type": "number"}, closed("number")]},  # no `value` to hold the bare number
         {"oneOf": [{"type": "number"}, closed("number"), closed("number")]},
+        {
+            "oneOf": [
+                {"type": "number"},
+                {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "required": ["value", "other"],
+                    "properties": {"value": {"type": "number"}, "other": {"type": "string"}},
+                },
+            ]
+        },
+        {"allOf": []},
         {"allOf": [{"minLength": 1}, closed("string")]},  # no leading reference
+        {"allOf": [{"$ref": "#/$defs/x"}, {"properties": {"extra": {"type": "string"}}}]},
     ],
 )
 def test_unsupported_nodes_fail(node):
     with pytest.raises(ValueError):
-        parquet.arrow_type(node, {}, pa.json_())
+        parquet.arrow_type(node, {"x": {"type": "string"}})
+
+
+def test_chained_and_cyclic_refs():
+    defs = {
+        "a": {"$ref": "#/$defs/b"},
+        "b": {"type": "string"},
+        "cycle_a": {"$ref": "#/$defs/cycle_b"},
+        "cycle_b": {"$ref": "#/$defs/cycle_a"},
+    }
+    assert parquet.arrow_type({"$ref": "#/$defs/a"}, defs) == pa.string()
+    with pytest.raises(ValueError, match="cyclic"):
+        parquet.arrow_type({"$ref": "#/$defs/cycle_a"}, defs)
+
+
+def test_empty_message_table():
+    empty = parquet.message_table([])
+    assert empty.num_rows == 0
+    assert empty.schema == parquet.MESSAGE_SCHEMA
+
+
+def test_results_table_and_mismatched_lengths(messages):
+    documents = [(path.name, path.read_text(encoding="utf-8")) for path in EXAMPLES]
+    accepted, derived, outcome = ingest_documents(documents)
+    assert outcome["rejected"] == []
+    tbl = parquet.results_table(accepted, derived)
+    assert tbl.schema == parquet.RESULTS_SCHEMA
+    assert tbl.num_rows == len(messages)
+    with pytest.raises(ValueError):
+        parquet.results_table(accepted, derived[:-1])
+
+
+def test_sub_microsecond_timestamp_truncation(messages):
+    doc = json.loads(json.dumps(messages[0]))
+    doc["provenance"]["started_at"] = "2026-07-18T09:12:44.123456789Z"
+    assert core.check(doc, "measurement-result") == []
+    tbl = parquet.message_table([doc])
+    assert tbl.column("provenance").to_pylist()[0]["started_at"] == datetime(2026, 7, 18, 9, 12, 44, 123456, tzinfo=UTC)
+
+
+def test_all_optional_schema_branches(messages):
+    base = json.loads(json.dumps(messages[0]))
+    censored = json.loads(json.dumps(base))
+    censored["ingest_key"] += ":censored"
+    censored["measurement"] = {
+        "quantity": {"name": "wall-time", "unit": "s"},
+        "status": "censored",
+        "reason": "timeout",
+        "constraint": {
+            "kind": "interval",
+            "lower": 0.0,
+            "upper": 10.0,
+            "lower_inclusive": True,
+            "upper_inclusive": False,
+            "cause": "wall-clock-limit",
+        },
+    }
+
+    rich = json.loads(json.dumps(base))
+    rich["ingest_key"] += ":rich"
+    rich["coordinates"]["environment"]["system"] = {"os": None, "kernel": "6.8"}
+    rich["measurement"] = {
+        "quantity": {"name": "overhead-ratio", "unit": "1"},
+        "status": "success",
+        "observations": [
+            {
+                "value": 1.25,
+                "ordinal": 0,
+                "slot": 0,
+                "time": "2026-07-18T09:12:44.123456789Z",
+                "group": "g1",
+                "pair": "p1",
+                "included": True,
+                "exclusion_reason": "none",
+            }
+        ],
+        "derivation": {
+            "name": "ratio",
+            "method_version": "benchx/ratio/v1",
+            "input_level": "observations",
+            "inputs": [
+                {"role": "numerator", "quantity": "wall-time"},
+                {"role": "denominator", "quantity": "wall-time"},
+            ],
+        },
+        "summaries": [
+            {
+                "type": "source_bounds",
+                "statistic": "mean",
+                "label": "range",
+                "lower": 1.0,
+                "upper": 2.0,
+                "source": "producer",
+            },
+            {
+                "type": "standard_uncertainty",
+                "statistic": "mean",
+                "value": 0.1,
+                "method": "bootstrap",
+                "source": "producer",
+            },
+            {
+                "type": "expanded_uncertainty",
+                "statistic": "mean",
+                "value": 0.2,
+                "coverage_factor": 2.0,
+                "level": 0.95,
+                "method": "normal",
+                "source": "producer",
+            },
+        ],
+    }
+    rich["provenance"]["references"] = [
+        {"role": "numerator", "result": {"producer": base["producer"]["name"], "ingest_key": base["ingest_key"]}}
+    ]
+    rich["quality"] = {"warnings": ["sample-warning"], "validation": {"correctness": "pass"}}
+
+    for doc in (censored, rich):
+        assert core.check(doc, "measurement-result") == []
+
+    tbl = parquet.message_table([censored, rich])
+    row_type = pa.struct(list(tbl.schema))
+    for doc, row in zip([censored, rich], tbl.to_pylist()):
+        assert _stored(row_type, row) == _reported(row_type, doc)
+
+
+def test_to_row_rejects_bare_scalar_for_non_observation_struct(messages):
+    no_value_struct = pa.struct([pa.field("name", pa.string(), False)])
+    bare_value_struct = pa.struct([pa.field("value", pa.float64(), False)])
+    obs_struct = parquet.MESSAGE_SCHEMA.field("measurement").type.field("observations").type.value_type
+    assert parquet.to_row(pa.string(), "ok") == "ok"
+    assert parquet.to_row(bare_value_struct, None) is None
+    assert parquet.to_row(bare_value_struct, 2.5) == {"value": 2.5}
+    assert parquet.to_row(bare_value_struct, {"value": 2.5}) == {"value": 2.5}
+    assert parquet.to_row(parquet._FINAL, messages[0]) == parquet._to_message_row(messages[0])
+    assert parquet.arrow_type({"type": ["string", "number", "null"]}, {}) == parquet.JSON_TYPE
+    with pytest.raises(TypeError):
+        parquet.to_row(no_value_struct, 1.5)
+    with pytest.raises(TypeError):
+        parquet.to_row(obs_struct, True)
+    with pytest.raises(TypeError):
+        parquet.to_row(bare_value_struct, True)
+
+
+def test_pyarrow_helper_edge_cases(monkeypatch):
+    monkeypatch.delitem(sys.modules, "pyarrow", raising=False)
+    monkeypatch.setattr(_pyarrow.importlib.util, "find_spec", lambda name: object())
+    assert _pyarrow.has_pyarrow() is True
+    monkeypatch.setattr(
+        _pyarrow.importlib.util, "find_spec", lambda name: (_ for _ in ()).throw(ValueError("bad spec"))
+    )
+    assert _pyarrow.has_pyarrow() is False
+
+    real_import = __import__
+
+    def fail_other(name, *args, **kwargs):
+        if name == "pyarrow":
+            raise ModuleNotFoundError("No module named 'other_dep'", name="other_dep")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr("builtins.__import__", fail_other)
+    with pytest.raises(ModuleNotFoundError, match="other_dep"):
+        _pyarrow.require_pyarrow("test")
+
+
+def test_store_fields_walks_list_of_struct():
+    fields = store_mod._fields(parquet.RESULTS_SCHEMA, pa)
+    assert fields["measurement.observations[].value"] == "double"
+    assert fields["provenance.artifacts[].uri"] == "string"
+
+
+def test_store_atomic_write_cleans_up_tmp_on_error(tmp_path, monkeypatch, caplog):
+    store_path = tmp_path / "store.parquet"
+    store = store_mod.Store(store_path)
+    docs = [(EXAMPLES[0].name, EXAMPLES[0].read_text(encoding="utf-8"))]
+    store.ingest(docs)
+
+    monkeypatch.setattr(
+        store._pq,
+        "write_table",
+        lambda *a, **k: (_ for _ in ()).throw(pa.ArrowInvalid("bad column")),
+    )
+    with pytest.raises(pa.ArrowInvalid):
+        store._write_parquet(parquet.results_table(*ingest_documents(docs)[:2]))
+    assert not list(tmp_path.glob(".*.tmp"))
+
+    monkeypatch.setattr(
+        store._pq,
+        "write_table",
+        lambda *a, **k: (_ for _ in ()).throw(OSError(28, "No space left")),
+    )
+    with pytest.raises(OSError):
+        store._write_parquet(parquet.results_table(*ingest_documents(docs)[:2]))
+    assert not list(tmp_path.glob(".*.tmp"))
+
+    # Appending to a table with a different schema_uri or a removed field logs a warning.
+    monkeypatch.undo()
+    old = pq.read_table(store_path)
+    altered_meta = {**(old.schema.metadata or {}), b"benchx.schema_uri": b"urn:benchx:schema:measurement-result:0.0.1"}
+    with_legacy = old.replace_schema_metadata(altered_meta).append_column("legacy", pa.array(["x"]))
+    pq.write_table(with_legacy, store_path)
+    with caplog.at_level("WARNING", logger="benchx.store"):
+        store._write_parquet(parquet.results_table(*ingest_documents(docs)[:2]))
+    assert any("appending schema" in r.message for r in caplog.records)
+    assert any("absent from the current schema" in r.message and "legacy" in r.message for r in caplog.records)
 
 
 @pytest.fixture

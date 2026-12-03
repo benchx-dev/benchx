@@ -5,15 +5,14 @@ from __future__ import annotations
 import errno
 import functools
 import http.server
-import importlib.util
 import json
 import re
 import shutil
-import sys
 import webbrowser
 from pathlib import Path
 from urllib.parse import quote
 
+from .._pyarrow import has_pyarrow
 from . import inputs, payloads
 from . import marts as marts_mod
 
@@ -32,15 +31,6 @@ _STAMP_RE = re.compile(
     r'(href="(style\.css|favicon\.svg|vendor/uplot/uPlot\.min\.css)'
     r'|src="(app\.js|vendor/uplot/uPlot\.iife\.min\.js))"'
 )
-
-
-def _has_pyarrow() -> bool:
-    if "pyarrow" in sys.modules:
-        return sys.modules["pyarrow"] is not None
-    try:
-        return importlib.util.find_spec("pyarrow") is not None
-    except (ValueError, ModuleNotFoundError):
-        return False
 
 
 def _github_commit_url(source_uri: str | None) -> str | None:
@@ -148,7 +138,7 @@ def build_site(
     # Validate project metadata and optional PyArrow requirements before touching `out`.
     project = resolve_project(project_file=project_file, title=title, config=config)
     if write_marts is None:
-        emit_marts = _has_pyarrow()
+        emit_marts = has_pyarrow()
     else:
         emit_marts = bool(write_marts)
     if emit_marts:
