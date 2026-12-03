@@ -135,7 +135,7 @@ Only the first is a compatible change. The others are a new message contract, wh
 The program reads each document strictly and checks it as `bx validate` does, then writes all documents given to it as the rows of one file. It runs from a checkout, since `tools/` is not part of the installed package:
 
 ```bash
-pip install -e .
+pip install -e '.[parquet]'
 python tools/json_to_parquet.py results.parquet \
     src/benchx/schemas/measurement-result/0.1.0/examples/*.json
 ```

@@ -24,6 +24,7 @@ from . import core, harnesses, log, orders, runner, session, snapshot
 from . import tables as tables_mod
 from . import target as target_mod
 from . import views as views_mod
+from ._pyarrow import is_pyarrow_missing
 from .core.validation import Kind
 from .results import MemoryStore, warning_codes
 
@@ -305,7 +306,7 @@ def _open_store(path, command: str, *, hint: str | None = None):
     try:
         return Store(path)
     except ModuleNotFoundError as exc:
-        if exc.name and exc.name.split(".")[0] == "pyarrow":
+        if is_pyarrow_missing(exc):
             suffix = f", or {hint}" if hint else ""
             say.error(
                 f"bx {command}: error: Parquet store ({path}) requires pyarrow; "
@@ -1222,7 +1223,7 @@ def cmd_view(args):
         try:
             return views_mod.build_site(out_dir, **build_kwargs)
         except ModuleNotFoundError as exc:
-            if exc.name and exc.name.split(".")[0] == "pyarrow":
+            if is_pyarrow_missing(exc):
                 hint = ""
                 if "store_path" in source_kwargs:
                     hint = ", or pass --results DIR to build views from JSON results directly"

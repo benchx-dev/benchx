@@ -117,6 +117,7 @@ def ingest_documents(
     accepted, derived = [], []
     outcome = {"ingested": 0, "duplicate": 0, "rejected": []}
     used_orders, without_order = set(), 0
+    encoded_orders: dict[str, str] = {}
     for name, text in documents:
         doc, errors = loader.parse(text)
         if doc is not None:
@@ -191,8 +192,13 @@ def ingest_documents(
         order = orders.get(ref)
         if order is None:
             without_order += 1
+            encoded_order = None
         else:
             used_orders.add(ref)
+            encoded_order = encoded_orders.get(ref)
+            if encoded_order is None:
+                encoded_order = core.canonical(order).decode()
+                encoded_orders[ref] = encoded_order
         accepted.append(doc)
         derived.append(
             {
@@ -202,7 +208,7 @@ def ingest_documents(
                 "attempt_signature": signature,
                 "document": canonical.decode(),
                 "work_order_ref": ref,
-                "work_order": core.canonical(order).decode() if order is not None else None,
+                "work_order": encoded_order,
             }
         )
         outcome["ingested"] += 1
