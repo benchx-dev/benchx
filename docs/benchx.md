@@ -161,6 +161,15 @@ Each target is `BUILD_DIR[:SOURCE_DIR]` or `@CONFIG[=SOURCE_REF]`. Two targets (
 `--profile variants`) select measure mode, where `--run-key` names the new run; with no targets,
 `--run-key` names the run to read: read mode.
 
+- `BUILD_DIR[:SOURCE_DIR]` is a directory you prepared yourself: a working tree for pyperf, a
+  build directory for Google Benchmark. Comparing two revisions this way means two directories
+  (for example two `git worktree`s), and `--suite` is looked up in each, so each side runs its
+  own revision's benchmarks. `SOURCE_DIR` is the checkout that identifies the revision, needed
+  only when the build directory does not lead back to it (CMake's cache usually does).
+- `@CONFIG[=SOURCE_REF]` asks the project's target provider (below) to build configuration
+  `CONFIG` at the revision `SOURCE_REF`, the working tree when it is left out. With a provider,
+  two revisions of one checkout are `bx compare @release=main @release=HEAD …`.
+
 `@CONFIG` asks the project's **target provider**, the command named by `provider.command`
 in `benchx.conf.json` (it runs with the project root as its working directory). The provider speaks the contract of
 `system-decomposition.md` §3.4: a JSON request on stdin, a target description
