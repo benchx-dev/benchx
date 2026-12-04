@@ -35,12 +35,15 @@ so that core `benchx` remains cloud-free and CI-vendor-neutral:
 The sources of these examples live in [`examples/`](https://github.com/benchx-dev/benchx/tree/main/examples)
 in this repository.
 
-- [`pyperf-suite`](examples/pyperf-suite.md) -- timing a suite of Python functions with
-  `bx bench`, the local store, and `bx series` / `bx history`.
-- [`matmul-params`](examples/matmul-params.md) — one benchmark function with several parameter
-  combinations (sizes, numpy and torch), and a numpy-vs-torch comparison with `bx compare`.
-- [`pandas-asv`](examples/pandas-asv.md) -- cross-environment comparison run of a specific benchmark
-  from the pandas ASV suite, under two pandas versions. Also shows how to run existing ASV benchmarks.
+- [`pyperf-suite`](examples/pyperf-suite.md)
+  Demonstrates `benchx` basics: timing a suite of Python functions with `bx bench`, the local store, and `bx series` / `bx history`.
+- [`matmul-params`](examples/matmul-params.md)
+  Demonstrates running parametrized benchmarks, and comparisons across *variants*: a single
+  benchmark function with several parameter combinations (sizes, numpy and torch), and a
+  numpy-vs-torch comparison with `bx compare`.
+- [`pandas-asv`](examples/pandas-asv.md)
+  Demonstrates a *cross-environment* comparison run of a specific benchmark from the pandas
+  ASV suite, under two pandas versions. Also shows how to run existing ASV benchmarks.
 
 ## Additional, cookbook-style examples
 
