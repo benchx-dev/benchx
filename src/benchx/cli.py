@@ -11,6 +11,7 @@ import dataclasses
 import json
 import logging
 import os
+import re
 import sys
 import tempfile
 import traceback
@@ -533,6 +534,14 @@ def _common(cfg, args, *, forced_adapter=None, forced_suite=None) -> dict:
     )
     if args.filter:
         sources.append(("filter", args.filter, "flag"))
+    if args.exclude:
+        if adapter == harnesses.GOOGLE_BENCHMARK.name:  # its --benchmark_filter may have no lookahead
+            raise UsageError("google-benchmark takes no --exclude: give a --filter that leaves the cases out")
+        try:
+            re.compile(args.exclude)
+        except re.error as e:
+            raise UsageError(f"--exclude {args.exclude!r} is not a regular expression: {e}") from None
+        sources.append(("exclude", args.exclude, "flag"))
     harness_verbosity, verbosity_source = _harness_verbosity(cfg, args)
     sources.append(("harness verbosity", harness_verbosity, verbosity_source))
     flags = {name: getattr(args, name) for name in harnesses.FLAG_NAMES}
@@ -543,7 +552,7 @@ def _common(cfg, args, *, forced_adapter=None, forced_suite=None) -> dict:
         "flags": flags,
         "file_precision": block.get("precision"),
         "quantities": quantities,
-        "filter": args.filter,
+        "filter": harnesses.excluding(args.filter, args.exclude),
         "environment_variables": environment_variables,
         "project": project,
         "run_key": args.run_key,
@@ -615,7 +624,7 @@ def cmd_bench(args):
     )
     _log_settings(settings.pop("sources"))
     settings["run_key"], settings["out"] = run_key, out
-    settings["filter"] = names or settings["filter"]
+    settings["filter"] = harnesses.excluding(names, args.exclude) if names else settings["filter"]
     store = None
     if not args.no_ingest:
         store = _open_store(cfg.store_path, "bench", hint="pass --no-ingest to write JSON results only")
@@ -901,6 +910,7 @@ _MEASURE_ONLY = (
     "adapter",
     "suite",
     "filter",
+    "exclude",
     "quantity",
     "rounds",
     "env",
@@ -1276,6 +1286,12 @@ def _add_target_options(parser, command):
         help="a case filter regex (pyperf, asv: searched in the name, and in "
         "name(p0, p1) of a parametrized benchmark; "
         "google-benchmark: --benchmark_filter)",
+    )
+    parser.add_argument(
+        "--exclude",
+        metavar="REGEX",
+        help="leave out the cases this regex is searched in, as --filter searches "
+        "(pyperf, asv; with --filter or case names, of those they select)",
     )
     parser.add_argument(
         "--quantity",
