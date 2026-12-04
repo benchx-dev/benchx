@@ -30,8 +30,9 @@ pip install benchx[parquet]
 You also need `cmake`, a C++ compiler and `git`, and network access the first time (CMake fetches
 Google Benchmark v1.9.1 unless it is installed). The whole example takes a few minutes.
 
-Everything it creates is in `_work/`, including the local store and the logs of the long commands.
-Remove what an earlier run left, so that the example can run again:
+Everything it creates is in `_work/`, including the local store and the logs of the long commands
+(a command whose output goes to a log prints the log if it fails). Remove what an earlier run left,
+so that the example can run again:
 
 ```sh
 $ rm -rf _work
@@ -212,8 +213,10 @@ here to a log; the target description it prints on stdout is the answer. `how_bu
 commands the provider ran:
 
 ```sh
-$ bx target prepare @plain > /dev/null 2> _work/prepare-plain.log
-$ bx target prepare @hardened 2> _work/prepare-hardened.log
+$ bx target prepare @plain > /dev/null 2> _work/prepare-plain.log \
+      || { cat _work/prepare-plain.log; exit 1; }
+$ bx target prepare @hardened 2> _work/prepare-hardened.log \
+      || { cat _work/prepare-hardened.log; exit 1; }
 ```
 
 ```json
@@ -281,7 +284,8 @@ the local store, and compares. The progress and the provider's output go to `_wo
 ```sh
 $ source activate.sh
 $ bx compare @plain @hardened --label build=plain,hardened --rounds 5 \
-      --run-key hardening --out _work/results 2> _work/compare.log
+      --run-key hardening --out _work/results 2> _work/compare.log \
+      || { cat _work/compare.log; exit 1; }
 ```
 
 ```text
@@ -389,7 +393,8 @@ never checked. Three rounds are too few for a verdict, which is enough here:
 
 ```sh
 $ env -u LD_LIBRARY_PATH bx compare @plain @hardened --no-build --label build=plain,hardened \
-      --rounds 3 --run-key hardening-unactivated --out _work/results-unactivated 2> _work/unactivated.log
+      --rounds 3 --run-key hardening-unactivated --out _work/results-unactivated 2> _work/unactivated.log \
+      || { cat _work/unactivated.log; exit 1; }
 ```
 
 ```text

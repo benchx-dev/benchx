@@ -28,7 +28,8 @@ You also need `cmake`, a C++ compiler and `git`, and network access the first ti
 Google Benchmark v1.9.1 unless it is installed). The whole example takes a few minutes.
 
 Everything it creates is in `_work/`, including the local store, the build directories and the logs
-of the long commands. Remove what an earlier run left, so that the example can run again:
+of the long commands (a command whose output goes to a log prints the log if it fails). Remove what
+an earlier run left, so that the example can run again:
 
 ```sh
 $ rm -rf _work
@@ -94,9 +95,10 @@ Plain CMake, as a contributor would build. Each build's own output goes to a log
 ```sh
 build() {  # build NAME WORKTREE [CMAKE OPTIONS]
     name=$1; tree=$2; shift 2
-    cmake -S "_work/$tree" -B "_work/build-$name" -DCMAKE_BUILD_TYPE=Release \
-        -DFETCHCONTENT_BASE_DIR="$PWD/_work/_deps" "$@" > "_work/build-$name.log" 2>&1
-    cmake --build "_work/build-$name" -j >> "_work/build-$name.log" 2>&1
+    { cmake -S "_work/$tree" -B "_work/build-$name" -DCMAKE_BUILD_TYPE=Release \
+          -DFETCHCONTENT_BASE_DIR="$PWD/_work/_deps" "$@" \
+      && cmake --build "_work/build-$name" -j; } > "_work/build-$name.log" 2>&1 \
+        || { cat "_work/build-$name.log"; return 1; }
 }
 build base wt-base
 build head wt-head
@@ -123,7 +125,8 @@ goes to a log:
 
 ```sh
 $ bx compare _work/build-base:_work/wt-base _work/build-head:_work/wt-head \
-      --rounds 5 --run-key rev-adhoc --out _work/results-rev 2> _work/rev.log
+      --rounds 5 --run-key rev-adhoc --out _work/results-rev 2> _work/rev.log \
+      || { cat _work/rev.log; exit 1; }
 ```
 
 ```text
@@ -224,7 +227,8 @@ results are filed under a project, so they join its series:
 ```sh
 $ bx compare _work/build-head:_work/wt-head _work/build-hardened:_work/wt-head --profile environments \
       --label build=plain,hardened --rounds 5 --project demo \
-      --run-key env-tracked --out _work/results-env 2> _work/env.log
+      --run-key env-tracked --out _work/results-env 2> _work/env.log \
+      || { cat _work/env.log; exit 1; }
 ```
 
 ```text
