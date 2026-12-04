@@ -120,3 +120,35 @@ def matches_name_only(name, ids, case_filter) -> bool:
         return bool(re.search(named, name))
     except re.error:
         return False
+
+
+def installed(project) -> dict:
+    """The project as the benchmark's interpreter would import it, for `bx compare` to tell
+    whether two sides measured one build (#185): `name`, and `version` and `path` when found.
+    The path is the imported module's file, else the one an import would load (a suite may
+    import the project only inside its benchmarks), found without importing it. `project` is a
+    distribution name, so `-` and `.` become `_` for the module name, as packaging normalizes them."""
+    import importlib.metadata
+    import importlib.util
+    import sys
+
+    found = {"name": project}
+    try:
+        found["version"] = importlib.metadata.version(project)
+    except importlib.metadata.PackageNotFoundError:
+        pass
+    name = re.sub(r"[-.]+", "_", project)
+    module = sys.modules.get(project) or sys.modules.get(name)
+    if module is not None:
+        found["path"] = getattr(module, "__file__", None)
+        for attr in ("__version__", "__git_version__"):
+            if isinstance(getattr(module, attr, None), str):
+                found[attr.strip("_")] = getattr(module, attr)
+    else:
+        try:
+            spec = importlib.util.find_spec(name)
+        except (ImportError, ValueError):
+            spec = None
+        if spec is not None and spec.origin:
+            found["path"] = spec.origin
+    return found

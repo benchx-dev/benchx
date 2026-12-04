@@ -23,7 +23,7 @@ import os
 import time
 from pathlib import Path
 
-from . import adapters, harnesses, orders, runner, snapshot
+from . import adapters, harnesses, log, orders, runner, snapshot
 from . import compare as compare_mod
 from . import target as target_mod
 from .adapters import benchx_params
@@ -488,11 +488,14 @@ def _note_local_only(progress, sides) -> None:
 
 
 def _installed(files) -> dict | None:
-    """The project the asv workers imported, from the first of one order's results that records it."""
+    """The project the workers would import, from the first of one order's results that records it
+    (`info.<adapter>.installed`: asv's and pyperf's adapters record it)."""
     for path in files:
-        asv = json.loads(Path(path).read_text()).get("provenance", {}).get("info", {}).get("asv", {})
-        if asv.get("installed", {}).get("path"):
-            return asv["installed"]
+        info = json.loads(Path(path).read_text()).get("provenance", {}).get("info", {})
+        for facts in info.values():
+            installed = facts.get("installed") if isinstance(facts, dict) else None
+            if isinstance(installed, dict) and installed.get("path"):
+                return installed
     return None
 
 
@@ -502,7 +505,7 @@ def _warn_same_build(sides, installed) -> None:
     aa = sides[0]["identity"].get("tree") == sides[1]["identity"].get("tree")
     if aa or None in installed or installed[0] != installed[1]:
         return
-    logger.warning(
+    log.console(__name__).warning(  # on the terminal at the default verbosity, not only in the log
         "both sides imported %s from %s: unless only the benchmarks differ, this compares one build "
         "with itself. To compare builds, run bx bench in each build's environment with one --run-key, "
         "then bx compare --run-key",

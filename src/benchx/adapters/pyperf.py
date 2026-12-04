@@ -34,6 +34,7 @@ import json
 import logging
 import shutil
 import subprocess
+import tomllib
 from pathlib import Path
 
 from .. import snapshot
@@ -169,7 +170,18 @@ def locate(target_path, suite, env, timeout=None) -> dict:
         raise Unsupported(
             f"pyperf is not importable by {python}: {(probe.stderr.strip().splitlines() or ['no output'])[-1]}"
         )
-    return {"python": python, "module": module.resolve(), "root": root.resolve()}
+    return {"python": python, "module": module.resolve(), "root": root.resolve(), "project": _project(root)}
+
+
+def _project(root: Path) -> str | None:
+    """The `[project] name` of the target's pyproject.toml: the package whose installed copy each
+    result records (`benchx_params.installed`), as asv's adapter records the `project` of its
+    asv.conf.json. None without one, and then nothing is recorded."""
+    try:
+        name = tomllib.loads((root / "pyproject.toml").read_text()).get("project", {}).get("name")
+    except (OSError, ValueError):
+        return None
+    return name if isinstance(name, str) and name else None
 
 
 LISTER = r"""
@@ -315,6 +327,8 @@ spec = importlib.util.spec_from_file_location("benchx_suite", {module!r})
 module = importlib.util.module_from_spec(spec)
 sys.modules["benchx_suite"] = module
 spec.loader.exec_module(module)
+if runner.args.worker and {project!r}:  # after the suite's own imports, before any timing
+    Path({facts!r}).write_text(json.dumps({{"project": params.installed({project!r})}}))
 func = getattr(module, {function!r})
 index = {index!r}
 args = ()
@@ -333,8 +347,9 @@ def run_case(runnable, case, flags, env, timeout, native_path, env_names=None, h
     stem = native_path.name.removesuffix(".native.json")
     driver = native_path.with_name(f"{stem}.driver.py")
     worker_env = native_path.with_name(f"{stem}.worker-env.json")
+    facts = native_path.with_name(f"{stem}.installed.json")
     params = native_path.with_name(PARAMS.name)
-    for stale in (native_path, worker_env):
+    for stale in (native_path, worker_env, facts):
         stale.unlink(missing_ok=True)
     shutil.copyfile(PARAMS, params)
     function, index = runnable.get("cases", {}).get(case, (case, None))  # a case run without listing is a function
@@ -350,6 +365,8 @@ def run_case(runnable, case, flags, env, timeout, native_path, env_names=None, h
             function=function,
             index=index,
             params=str(params.resolve()),
+            project=runnable.get("project") or "",
+            facts=str(facts.resolve()),
         )
     )
     # Absolute: the child runs in the tree, not where the output directory was named.
@@ -398,12 +415,19 @@ def run_case(runnable, case, flags, env, timeout, native_path, env_names=None, h
     artifacts = [("driver", "text/x-python", driver), ("params-helper", "text/x-python", params)]
     if worker_env.exists():
         artifacts.append(("worker-environment", "application/json", worker_env))
+    observed = {}
+    if facts.exists():
+        artifacts.append(("installed-project", "application/json", facts))
+        try:
+            observed = json.loads(facts.read_text())
+        except ValueError:
+            observed = {}
     return {
         "exit_status": status,
         "timed_out": status is None,
         "stdout": stdout or "",
         "stderr": stderr or "",
-        "native": native,
+        "native": {**native, "benchx_pyperf": observed} if native is not None and observed else native,
         "artifacts": artifacts,
         "worker_env": captured,
         "passed_env_digest": env_digest(env),
@@ -555,7 +579,8 @@ def context_facts(native: dict | None) -> tuple[dict, dict]:
     """The native metadata split by meaning: (environment.system facts, provenance info).
 
     The file-level metadata: what held for every run. Facts that differ per
-    run (load, frequency, temperature) stay in the native artifact.
+    run (load, frequency, temperature) stay in the native artifact. The installed project the
+    workers would import is provenance: it changes with the revision, so it is never a system fact.
     """
     md = (native or {}).get("metadata", {})
     system = {}
@@ -565,6 +590,8 @@ def context_facts(native: dict | None) -> tuple[dict, dict]:
     info = {k: md[k] for k in ("hostname", "cpu_model_name", "cpu_count", "python_executable", "boot_time") if k in md}
     if "perf_version" in md:
         info["library_version"] = md["perf_version"]
+    if project := (native or {}).get("benchx_pyperf", {}).get("project"):
+        info["installed"] = project
     return system, info
 
 
