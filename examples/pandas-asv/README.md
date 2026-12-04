@@ -72,6 +72,7 @@ For each of the 4 rounds (the fewest that give a verdict), one call
 per side, in its venv, with one slot per call.
 
 Note the parameters to `bx bench` calls:
+
 - `--adapter asv` tells `benchx` that the benchmarks are written in the `asv` format;
 - the `"strings.Methods.time_lower('str')"` argument selects a single benchmark;
 - `--run-key pandas-asv` groups all runs under the same _run key_: having the same
@@ -237,6 +238,7 @@ See [asv#1613](https://github.com/airspeed-velocity/asv/issues/1613) for details
 The caller loop above stored the information from individual runs into the _local store_
 under the `pandas-asv` run key. To run the comparison, we use `bx compare` and give it
 enough information to specify the intent:
+
 - all runs were stored under the `pandas-asv` run-key, `--run-key pandas-asv`;
 - the comparison profile is `environments`;
 - the sides are told apart by the `env` label;
@@ -256,7 +258,7 @@ IMPROVED (1)
   strings.Methods.time_lower [dtype='str'] wall-time  effect  -86.87%  noise   0.05%  rounds=4
 ```
 
-While the exact numbers may vary a bit, `effect` is the `effect` is the contender against
+While the exact numbers may vary a bit, `effect` is the contender against
 the baseline, averaged over the rounds' paired medians: `-86.87%` means pandas 3.1.1 takes
 about `13%` of the time pandas 2.3.3 does, so about *7x faster*, well beyond the round-to-round `noise`.
 
@@ -293,7 +295,7 @@ In this example, the collector is defined in the
 
 and the `describe_env.py` script is
 
-```python
+```
 print(json.dumps({"summary": {"pandas": pandas.__version__, "numpy": numpy.__version__,
                               "pyarrow": pyarrow.__version__}}, sort_keys=True))
 ```
