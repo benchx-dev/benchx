@@ -427,7 +427,7 @@ _ENV = dict(os.environ)
 _DIGEST = hashlib.sha256(
     json.dumps(_ENV, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()).hexdigest()
 
-import importlib.metadata, importlib.util, pickle
+import importlib.util, pickle
 import pyperf
 
 spec = importlib.util.spec_from_file_location("benchx_asv_runtime", {runtime!r})
@@ -461,18 +461,7 @@ except rt.Skipped as e:
 
 project = {project!r}
 if project:
-    installed = {{"name": project}}
-    try:
-        installed["version"] = importlib.metadata.version(project)
-    except importlib.metadata.PackageNotFoundError:
-        pass
-    module = sys.modules.get(project)
-    if module is not None:
-        installed["path"] = getattr(module, "__file__", None)
-        for attr in ("__version__", "__git_version__"):
-            if isinstance(getattr(module, attr, None), str):
-                installed[attr.strip("_")] = getattr(module, attr)
-    Path({facts!r}).write_text(json.dumps({{"project": installed}}))
+    Path({facts!r}).write_text(json.dumps({{"project": rt.params_.installed(project)}}))
 try:
     runner.bench_time_func({case!r}, bench.time_func())
 finally:

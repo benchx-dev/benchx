@@ -23,7 +23,7 @@ import os
 import time
 from pathlib import Path
 
-from . import adapters, config, harnesses, orders, runner, snapshot
+from . import adapters, config, harnesses, log, orders, runner, snapshot
 from . import compare as compare_mod
 from . import target as target_mod
 from .adapters import benchx_params
@@ -487,6 +487,33 @@ def _note_local_only(progress, sides) -> None:
                 progress(f"{f'{name} ' if name else ''}{what}{where} is {state}: the comparison will be local-only")
 
 
+def _installed(files, key) -> dict | None:
+    """The project the workers would import, from the first of one order's results that records it
+    in `info.<key>.installed`, `key` being the adapter's CONTEXT_KEY (asv's and pyperf's record it)."""
+    for path in files:
+        facts = json.loads(Path(path).read_text()).get("provenance", {}).get("info", {}).get(key, {})
+        if facts.get("installed", {}).get("path"):
+            return facts["installed"]
+    return None
+
+
+def _warn_same_build(sides, installed) -> None:
+    """#185: two trees that imported the project from one file measured one build twice. Only a
+    warning: two revisions of a benchmark suite may rightly share one build. The path alone says
+    which build: the version attributes are recorded only when the suite imported the project at
+    module level, which the two revisions of a suite need not both do."""
+    aa = sides[0]["identity"].get("tree") == sides[1]["identity"].get("tree")
+    if aa or None in installed or installed[0]["path"] != installed[1]["path"]:
+        return
+    log.console(__name__).warning(  # on the terminal at the default verbosity, not only in the log
+        "both sides imported %s from %s: unless only the benchmarks differ, this compares one build "
+        "with itself. To compare builds, run bx bench in each build's environment with one --run-key, "
+        "then bx compare --run-key",
+        installed[0].get("name", "the project"),
+        installed[0]["path"],
+    )
+
+
 def counterbalanced(round_, sides):
     """The two sides in the order they run in round `round_` (from 0): baseline first in even
     rounds, contender first in odd ones. A drift that slows whichever side runs second then
@@ -588,6 +615,7 @@ def compare_targets(
     )
 
     slot = 0
+    installed = {}  # side name -> the project it imported in round 1
     for round_ in range(rounds):
         for name, side, side_labels in counterbalanced(round_, zip(("baseline", "contender"), sides, labels)):
             title = f"slot {slot + 1}/{rounds * 2}, round {round_ + 1}/{rounds}, {name}"
@@ -620,7 +648,11 @@ def compare_targets(
                     raise SessionError(f"the store rejected results of round {round_} ({name}): {', '.join(codes)}")
             if progress:
                 progress(f"round {round_ + 1}/{rounds} {name}: {summary['results']} result(s)")
+            if round_ == 0:
+                installed[name] = _installed(summary["files"][1:], adapters.get(harness.name).CONTEXT_KEY)
             slot += 1
+        if round_ == 0 and profile == "revisions":
+            _warn_same_build(sides, [installed["baseline"], installed["contender"]])
 
     base_value = label[1] if profile == "environments" else sides[0]["identity"]["tree"]
     return compare_mod.compare(

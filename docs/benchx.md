@@ -197,6 +197,10 @@ resolved values are written into the order. `--quantity` takes a comma-separated
 and one run collects them all. The workers run the `python` first on `PATH`, which must have
 pyperf (benchx brings it, so any environment benchx is installed in has it).
 
+Each result records which copy of the target's `pyproject.toml` project the workers would
+import (`provenance.info.pyperf.installed`), and `bx compare` warns if both sides import
+the same one.
+
 A function has a version, as an asv benchmark does: its `version` attribute, else a hash of
 its source (as asv_runner hashes a plain function: comments and docstrings count; what it
 calls, its `params` and the library under test do not). Each result records it in
