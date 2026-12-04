@@ -197,13 +197,9 @@ resolved values are written into the order. `--quantity` takes a comma-separated
 and one run collects them all. The workers run the `python` first on `PATH`, which must have
 pyperf (benchx brings it, so any environment benchx is installed in has it).
 
-When the target has a `pyproject.toml`, each result records the copy of its `[project] name`
-that the workers would import (`provenance.info.pyperf.installed`: name, version, path), as
-asv results do. If both sides of a `bx compare --profile revisions` would import the
-same file, `bx compare` warns that it is comparing one build with itself (#185). This happens with
-a `src` layout when one revision is installed in the shared environment. Without a
-`pyproject.toml`, or when the distribution name and the module name differ beyond `-` and
-`_`, nothing is recorded and nothing is said.
+Each result records which copy of the target's `pyproject.toml` project the workers would
+import (`provenance.info.pyperf.installed`), and `bx compare` warns if both sides import
+the same one.
 
 A function has a version, as an asv benchmark does: its `version` attribute, else a hash of
 its source (as asv_runner hashes a plain function: comments and docstrings count; what it
