@@ -26,9 +26,14 @@ def _result(tmp_path, name, installed, adapter="asv"):
 
 
 def test_installed_comes_from_the_first_result_that_records_it(tmp_path):
-    assert session._installed([_result(tmp_path, "a", {}), _result(tmp_path, "b", NUMPY)]) == NUMPY
-    assert session._installed([_result(tmp_path, "c", {"name": "numpy"})]) is None
-    assert session._installed([_result(tmp_path, "d", NUMPY, adapter="pyperf")]) == NUMPY
+    assert session._installed([_result(tmp_path, "a", {}), _result(tmp_path, "b", NUMPY)], "asv") == NUMPY
+    assert session._installed([_result(tmp_path, "c", {"name": "numpy"})], "asv") is None
+
+
+def test_installed_is_read_under_the_adapters_own_key(tmp_path):
+    pyperf_result = _result(tmp_path, "d", NUMPY, adapter="pyperf")
+    assert session._installed([pyperf_result], "pyperf") == NUMPY
+    assert session._installed([pyperf_result], "asv") is None
 
 
 def test_the_installed_project_is_found_without_importing_it(tmp_path, monkeypatch):
@@ -48,7 +53,7 @@ def test_the_installed_project_is_found_without_importing_it(tmp_path, monkeypat
     [
         (("t1", "t2"), NUMPY, True),
         (("t1", "t2"), {**NUMPY, "path": "/other/numpy/__init__.py"}, False),
-        (("t1", "t2"), {**NUMPY, "version": "2.4.0"}, False),
+        (("t1", "t2"), {"name": "numpy", "path": NUMPY["path"]}, True),  # one side recorded no version: same file
         (("t1", "t2"), None, False),  # not asv: nothing recorded
         (("t1", "t1"), NUMPY, False),  # A/A: one build on purpose
     ],

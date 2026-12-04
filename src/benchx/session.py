@@ -487,23 +487,23 @@ def _note_local_only(progress, sides) -> None:
                 progress(f"{f'{name} ' if name else ''}{what}{where} is {state}: the comparison will be local-only")
 
 
-def _installed(files) -> dict | None:
+def _installed(files, key) -> dict | None:
     """The project the workers would import, from the first of one order's results that records it
-    (`info.<adapter>.installed`: asv's and pyperf's adapters record it)."""
+    in `info.<key>.installed`, `key` being the adapter's CONTEXT_KEY (asv's and pyperf's record it)."""
     for path in files:
-        info = json.loads(Path(path).read_text()).get("provenance", {}).get("info", {})
-        for facts in info.values():
-            installed = facts.get("installed") if isinstance(facts, dict) else None
-            if isinstance(installed, dict) and installed.get("path"):
-                return installed
+        facts = json.loads(Path(path).read_text()).get("provenance", {}).get("info", {}).get(key, {})
+        if facts.get("installed", {}).get("path"):
+            return facts["installed"]
     return None
 
 
 def _warn_same_build(sides, installed) -> None:
     """#185: two trees that imported the project from one file measured one build twice. Only a
-    warning: two revisions of a benchmark suite may rightly share one build."""
+    warning: two revisions of a benchmark suite may rightly share one build. The path alone says
+    which build: the version attributes are recorded only when the suite imported the project at
+    module level, which the two revisions of a suite need not both do."""
     aa = sides[0]["identity"].get("tree") == sides[1]["identity"].get("tree")
-    if aa or None in installed or installed[0] != installed[1]:
+    if aa or None in installed or installed[0]["path"] != installed[1]["path"]:
         return
     log.console(__name__).warning(  # on the terminal at the default verbosity, not only in the log
         "both sides imported %s from %s: unless only the benchmarks differ, this compares one build "
@@ -649,7 +649,7 @@ def compare_targets(
             if progress:
                 progress(f"round {round_ + 1}/{rounds} {name}: {summary['results']} result(s)")
             if round_ == 0:
-                installed[name] = _installed(summary["files"][1:])
+                installed[name] = _installed(summary["files"][1:], adapters.get(harness.name).CONTEXT_KEY)
             slot += 1
         if round_ == 0 and profile == "revisions":
             _warn_same_build(sides, [installed["baseline"], installed["contender"]])
