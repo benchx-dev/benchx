@@ -41,6 +41,8 @@ Each directory here is an example: a `README.md` and the files it uses. CI execu
   link to a Markdown page that does not exist fails `zensical build --strict`.
 - Benchmarks run in the checkout, so the example measures the benchx repository as the tree. Put the
   output in an ignored directory (`out/`, as `pyperf-suite` does).
+- A directory here with no `README.md` is not an example, and the documentation tooling skips it. It holds
+  files that examples share: `arrow-suite` is the C++ suite that `arrow-demo` and `archery-local` copy.
 
 ## Adding one
 
