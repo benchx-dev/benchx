@@ -402,3 +402,8 @@ def test_compare_takes_its_policy_from_the_file(repo, tmp, capsys):
     doc = json.loads(capsys.readouterr().out)
     assert doc["method"]["configuration"] == {"k": 4.0, "min_rounds": 3}
     assert {d["procedure"]["round"] for d in Store(tmp / "store.parquet").documents("cmp")} == {0, 1, 2, 3}
+
+
+def test_google_benchmark_takes_no_exclude(build, tmp, capsys):
+    assert cli.main(["bench", str(build), *GBENCH, "--exclude", "Noisy", "--no-ingest"]) == cli.EXIT_REFUSED
+    assert "google-benchmark takes no --exclude" in capsys.readouterr().err

@@ -219,6 +219,23 @@ def test_filter_matches_parameters_as_asv_does(suite):
     ]
 
 
+def test_exclude_leaves_cases_out_of_the_filter_or_the_default(suite):
+    assert (
+        cli.main([*ASV, "--exclude", r"Sort|broken|Skipped|_sum", "--run-key", "ex", "--no-ingest", *FAST])
+        == cli.EXIT_OK
+    )
+    assert sorted(name for name, _ in results(suite, "ex")) == ["bm.Mutating.time_pop", "bm.time_plain"]
+    # Searched as --filter is, in name(p0, p1): one parameter value is left out.
+    run = [*ASV, "--filter", "time_sorted", "--exclude", "'a'", "--no-ingest", *FAST]
+    assert cli.main([*run, "--run-key", "ex2"]) == cli.EXIT_OK
+    assert {json.loads(parameters)["key"] for _, parameters in results(suite, "ex2")} == {"'b'"}
+
+
+def test_a_bad_exclude_is_refused_before_anything_runs(suite, capsys):
+    assert cli.main([*ASV, "--exclude", "(", "--run-key", "bad", "--no-ingest", *FAST]) == cli.EXIT_REFUSED
+    assert "--exclude '(' is not a regular expression" in capsys.readouterr().err
+
+
 def test_cases_are_exact_names(suite):
     assert (
         cli.main([*ASV, "bm.time_plain", "bm.Sort.time_sorted(10, 'a')", "--run-key", "exact", "--no-ingest", *FAST])
