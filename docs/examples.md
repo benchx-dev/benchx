@@ -39,6 +39,10 @@ in this repository.
   `bx bench`, the local store, and `bx series` / `bx history`.
 - [`matmul-params`](examples/matmul-params.md) — one benchmark function with several parameter
   combinations (sizes, numpy and torch), and a numpy-vs-torch comparison with `bx compare`.
+- [`arrow-demo`](examples/arrow-demo.md) — CMake + Google Benchmark walkthrough covering the
+  `revisions` and `environments` comparison profiles on a small C++ suite, with the local store.
+- [`archery-local`](examples/archery-local.md) — target provider walkthrough
+  (`benchx.conf.json` and `@CONFIG` targets): one commit built plain and hardened, and compared.
 
 ## Additional, cookbook-style examples
 
@@ -51,9 +55,5 @@ Standalone, runnable examples of local usage live in a separate repository,
   tracked over a series of commits, and one varied by an environment variable.
 - `examples/pandas-asv` -- cross-environment comparison run of a specific benchmark
   from the pandas ASV suite. Also shows how to run existing ASV benchmarks.
-- `examples/arrow/demo/run.sh` — CMake + Google Benchmark walkthrough covering
-  comparison profiles on a small C++ suite.
-- `examples/arrow/archery-local` — target provider walkthrough
-  (`benchx.conf.json` and `@CONFIG` targets).
 
 See [benchx](benchx.md) for installation and the full `bx` CLI reference.
