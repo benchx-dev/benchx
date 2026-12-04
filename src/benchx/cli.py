@@ -1535,8 +1535,10 @@ def main(argv=None):
         description="Read mode compares results already measured: --run-key KEY --baseline VALUE. "
         "Measure mode runs two prepared targets, alternating them over "
         "--rounds rounds, delivers the results to the local store, then compares: "
-        "BASELINE CONTENDER --suite NAME --rounds R, each target BUILD_DIR[:SOURCE_DIR] "
-        "or @CONFIG[=SOURCE_REF] (the project's target provider). "
+        "BASELINE CONTENDER --suite NAME --rounds R. A target is a directory you prepared, "
+        "BUILD_DIR[:SOURCE_DIR] (two revisions are two directories, e.g. ../main ../feature; "
+        "--suite is found in each), or @CONFIG[=SOURCE_REF], which asks the project's target "
+        "provider to build CONFIG at a revision (e.g. @release=main @release=HEAD). "
         "The variants profile takes one target: its sides are two values of one "
         "benchmark parameter (--vary), as in TARGET --profile variants --suite NAME "
         "--rounds R.",
