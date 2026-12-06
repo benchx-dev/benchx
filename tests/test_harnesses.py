@@ -67,3 +67,16 @@ def test_pyperf_calibration_is_one_or_the_other():
 
 def test_pyperf_precision_falls_back_to_its_defaults():
     assert harnesses.PYPERF.precision({}) == adapters.get("pyperf").default_precision()
+
+
+def test_excluding_leaves_out_what_exclude_is_found_in():
+    assert harnesses.excluding("x", None) == "x" and harnesses.excluding(None, "") is None
+    names = ["io.read_parquet", "io.read_csv", "ops.sum", "ops.sum_parquet"]
+
+    def kept(case_filter, exclude):
+        pattern = harnesses.excluding(case_filter, exclude)
+        return [name for name in names if re.search(pattern, name)]
+
+    assert kept(None, "parquet") == ["io.read_csv", "ops.sum"]
+    assert kept("^io", "parquet") == ["io.read_csv"]
+    assert kept("sum$", "parquet|csv") == ["ops.sum"]

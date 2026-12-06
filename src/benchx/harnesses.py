@@ -41,6 +41,17 @@ def exact_filter(names, arguments=False) -> str | None:
     return "^(" + "|".join(re.escape(n) for n in names) + ")" + tail + "$"
 
 
+def excluding(case_filter, exclude) -> str | None:
+    """`case_filter` (None: every case) without the cases `exclude` is found in, as one regex,
+    so the adapters need not know about `exclude`. Searched as `re.search` does: `--filter sum
+    --exclude parquet` becomes `^(?!.*(?:parquet)).*(?:sum)`."""
+    if not exclude:
+        return case_filter
+    not_excluded = f"^(?!.*(?:{exclude}))"  # fails the match wherever `exclude` is found
+    selected = f".*(?:{case_filter})" if case_filter else ""  # `.*`: still found anywhere, after the `^`
+    return not_excluded + selected
+
+
 class Harness:
     name: str
     FAMILY: str  # harnesses of one family take the same precision, so one `adapter` block of the config serves all

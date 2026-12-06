@@ -46,7 +46,7 @@ At a glance:
 # Execute benchmarks:
 
 bx bench TARGET --suite NAME [CASE …]    # the single-target form of bx compare: one order, a table
-         [--adapter …] [--filter REGEX] [--quantity …] [-e NAME=VALUE ...]
+         [--adapter …] [--filter REGEX] [--exclude REGEX] [--quantity …] [-e NAME=VALUE ...]
          [--processes N] [--values N] [--min-time S | --loops N] [--warmups N] [--repetitions N]
          [--project P] [--run-key KEY] [--out DIR] [--no-build] [--source-uri URI]
          [--label NAME=VALUE ... --round R[/N] --slot K]   # one side of a session other calls join
@@ -189,7 +189,8 @@ path is read by the harness: a build directory for Google Benchmark
 working tree for [pyperf](https://pyperf.readthedocs.io), the default
 (`bx bench . --suite benchmarks/mod.py bench_a`; uncommitted changes included, recorded
 as dirty). Cases are the harness's defaults (pyperf: each `bench_*` or `benchmark_*`
-function), the exact names given, or a `--filter` regex. A flag the chosen harness does
+function), the exact names given, or a `--filter` regex; `--exclude REGEX` then leaves out
+the cases it is found in (pyperf and asv, e.g. `--exclude parquet`). A flag the chosen harness does
 not take is refused. `-e` sets environment variables for the workers and lands in the
 workload's parameters. Precision resolves as flags, then `adapter.precision` in
 `benchx.conf.json` (`bx config init` writes a template), then the harness's defaults, and the
