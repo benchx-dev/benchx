@@ -260,8 +260,8 @@ class RunProfile(Selector):
                     _failed(
                         "sides-differ",
                         f"the sides differ only in their label ({varying}): nothing recorded about the "
-                        "environment differs. Describe what differs with a context collector "
-                        "(collectors in benchx.conf.json) or a setup file for each environment",
+                        "environment differs. Describe what differs in the `environment` object of a context "
+                        "collector (collectors in benchx.conf.json) or in a setup file for each environment",
                     )
                 )
         if "one-tree-per-side" in check:

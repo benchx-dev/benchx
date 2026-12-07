@@ -52,7 +52,7 @@
       ]
     },
     "collectors": {
-      "description": "Context collectors (harness-adapter.md §5.1): commands the runner runs once, before the cases, in the harness's working directory and environment. Each prints one JSON object of facts, recorded under coordinates.environment.system.<name>. The runner executes these commands, so `bx run` refuses an order that has them unless told to allow it.",
+      "description": "Context collectors (harness-adapter.md §5.1): commands the runner runs once, before the cases, in the harness's working directory and environment. Each prints one JSON object of facts, kept whole as an artifact; its `environment` object is recorded under coordinates.environment.system.<name>. The runner executes these commands, so `bx run` refuses an order that has them unless told to allow it.",
       "type": "array",
       "items": {
         "type": "object",

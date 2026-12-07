@@ -20,7 +20,7 @@ MODULE = "def bench_a():\n    sum(range(100))\n"
 FAST = ["--processes", "2", "--values", "2", "--loops", "20", "--no-project"]
 COLLECT = textwrap.dedent("""
     import json, os
-    print(json.dumps({"summary": {"dep": os.environ.get("FAKE_DEP", "unset")}}))
+    print(json.dumps({"environment": {"dep": os.environ.get("FAKE_DEP", "unset")}}))
 """)
 
 
@@ -33,10 +33,10 @@ def tree(tmp, monkeypatch):
     return path
 
 
-def write_config(tree, collector=None):
+def write_config(tree, collector=None, script=COLLECT):
     config = {"schema_version": "benchx/config/0.1.0", "adapter": {"name": "pyperf"}}
     if collector is not None:
-        config["collectors"] = {"deps": {"command": [sys.executable, "-c", COLLECT], **collector}}
+        config["collectors"] = {"deps": {"command": [sys.executable, "-c", script], **collector}}
     (tree / "benchx.conf.json").write_text(json.dumps(config))
 
 
@@ -113,6 +113,17 @@ def test_identical_sides_are_refused_with_advice(tree, monkeypatch, capsys):
     assert "sides-differ" in out and "collector" in out and "setup file" in out
 
 
+def test_a_fact_outside_environment_does_not_tell_the_sides_apart(tree, monkeypatch, capsys):
+    """Only a collector's `environment` object is recorded about the environment (#97): the rest of what it
+    prints is provenance, so sides that differ there alone are refused, and the advice says where to put it."""
+    write_config(tree, {}, script=COLLECT.replace('{"environment": ', '{"note": '))
+    call("a", 0, 0, dep="1.0", monkeypatch=monkeypatch)
+    call("b", 0, 1, dep="2.0", monkeypatch=monkeypatch)
+    capsys.readouterr()
+    _, out = compare(capsys)
+    assert "sides-differ" in out and "`environment` object" in out
+
+
 def test_sides_that_do_not_alternate_are_refused_with_advice(tree, monkeypatch, capsys):
     write_config(tree, {})
     for slot, (side, round_, dep) in enumerate([("a", 0, "1.0"), ("a", 1, "1.0"), ("b", 0, "2.0"), ("b", 1, "2.0")]):
@@ -134,7 +145,7 @@ def test_a_label_missing_on_a_call_is_refused_with_advice(tree, monkeypatch, cap
 
 def test_a_failed_check_is_shown_in_the_comparison_and_changes_nothing_else(tree, monkeypatch, capsys):
     """expect, with on_fail: warn, flags the side that disagrees; the run goes ahead, the verdict is unchanged."""
-    write_config(tree, {"expect": {"summary": {"dep": "1.0"}}, "on_fail": "warn"})
+    write_config(tree, {"expect": {"environment": {"dep": "1.0"}}, "on_fail": "warn"})
     loop({"a": {"dep": "1.0"}, "b": {"dep": "2.0"}}, monkeypatch)
     capsys.readouterr()
     code, out = compare(capsys)

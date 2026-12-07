@@ -23,17 +23,35 @@ def messages(collected):
     return [str(refusal) for refusal in collected.refusals]
 
 
-def test_facts_are_recorded_in_full_and_in_summary(tmp):
-    script = 'import json; print(json.dumps({"big": [1, 2], "summary": {"version": "9"}}))'
-    collected = run_all([spec(script=script)], tmp)
+def test_facts_are_kept_in_full_and_only_their_environment_object_is_a_coordinate(tmp):
+    facts = {"big": [1, 2], "environment": {"blas": "openblas"}}
+    collected = run_all([spec(script=f"import json; print(json.dumps({facts!r}))")], tmp)
     assert collected.warnings == [] and collected.refusals == []
-    assert collected.system["facts"]["version"] == "9"
-    assert collected.system["facts"]["sha256"] == core.sha256_hex(
-        core.canonical({"big": [1, 2], "summary": {"version": "9"}})
-    )
+    assert collected.system == {"facts": {"blas": "openblas"}}
     ((kind, media_type, path),) = collected.artifacts
     assert (kind, media_type) == ("collector-output", "application/json")
-    assert json.loads(path.read_text())["big"] == [1, 2]
+    assert json.loads(path.read_text()) == facts
+
+
+def test_a_fact_outside_environment_is_checked_and_is_not_a_coordinate(tmp):
+    """#97: what follows the code under test, such as its version, differs between the sides of a
+    `revisions` comparison by design, so it must not be among the facts the sides have to agree on."""
+
+    def collected(version):
+        facts = {"version": version, "environment": {"blas": "openblas"}}
+        return run_all([spec(script=f"import json; print(json.dumps({facts!r}))", expect={"version": version})], tmp)
+
+    one, other = collected("2.3.0+g111"), collected("2.3.0+g222")
+    assert one.system == other.system == {"facts": {"blas": "openblas"}}
+    assert one.refusals == other.refusals == [] and one.warnings == other.warnings == []
+    assert "expect /version" in messages(run_all([spec(expect={"version": "2.3.0"})], tmp))[0]
+
+
+@pytest.mark.parametrize("facts", [{"a": 1}, {"environment": {}}, {"environment": "openblas"}, {"summary": {"a": 1}}])
+def test_a_collector_with_no_environment_facts_records_no_coordinate(tmp, facts):
+    """As a collector that failed records none: an empty object would differ from a round that has nothing."""
+    collected = run_all([spec(script=f"import json; print(json.dumps({facts!r}))")], tmp)
+    assert collected.system == {} and collected.warnings == [] and len(collected.artifacts) == 1
 
 
 @pytest.mark.parametrize(
@@ -100,7 +118,7 @@ def test_equal_values_still_match_whatever_their_spelling(tmp):
 def test_warn_runs_on_and_marks_the_results(tmp):
     collected = run_all([spec(expect={"a": 2}, on_fail="warn")], tmp)
     assert collected.refusals == [] and collected.warnings == ["collector-mismatch"]
-    assert "facts" in collected.system  # the facts are still recorded
+    assert len(collected.artifacts) == 1  # the facts are still recorded
 
 
 def test_a_collector_that_cannot_run_cannot_verify(tmp):
@@ -180,7 +198,7 @@ def project(tmp, monkeypatch):
     ''')
     )
     (root / "facts.py").write_text(
-        "import json, os; print(json.dumps({'k': int(os.environ.get('K', 1)), 'summary': {'s': 1}}))\n"
+        "import json, os; print(json.dumps({'k': int(os.environ.get('K', 1)), 'environment': {'s': 1}}))\n"
     )
     monkeypatch.chdir(root)
     return root
@@ -213,12 +231,11 @@ def test_bench_runs_the_collector_and_records_its_facts(project):
     assert cli.main(["bench", "@x", *FAST, "--run-key", "c1", "--no-ingest"]) == cli.EXIT_OK
     document = result_of("c1")
     assert core.check(document, "measurement-result") == []
-    assert (
-        document["coordinates"]["environment"]["system"]["facts"]["s"] == 1
-        and "sha256" in document["coordinates"]["environment"]["system"]["facts"]
-    )
+    assert document["coordinates"]["environment"]["system"]["facts"] == {"s": 1}
     assert document["provenance"]["info"]["how_built"] == {"k": 1}
-    assert "collector-output" in {a["kind"] for a in document["provenance"]["artifacts"]}
+    # The whole output, `k` included, is provenance: an artifact, which carries its own digest.
+    output = next(a for a in document["provenance"]["artifacts"] if a["kind"] == "collector-output")
+    assert len(output["sha256"]) == 64
     assert warnings_of(document) == []
 
 
@@ -246,3 +263,38 @@ def test_bx_run_refuses_an_order_with_collectors_unless_allowed(project, tmp, ca
     with pytest.raises(runner.Refused):
         runner.run(order, tmp / "o2")
     assert cli.main(["run", str(order), "--out", str(tmp / "o3"), "--allow-collectors", "--no-ingest"]) == cli.EXIT_OK
+
+
+REVISION_FACTS = "import json, os; print(json.dumps({'version': os.environ['V'], 'environment': {'blas': 'openblas'}}))"
+
+
+def test_a_fact_that_follows_the_revision_does_not_stop_a_revisions_comparison(tmp, monkeypatch, capsys):
+    """#97, end to end: two trees, and a collector that reports the version of the one it ran in."""
+    tree = tmp / "tree"
+    tree.mkdir()
+    (tree / "mod.py").write_text(SUITE)
+    (tree / config.CONFIG_FILE).write_text(
+        json.dumps(
+            {
+                "schema_version": "benchx/config/0.1.0",
+                "adapter": {"name": "pyperf"},
+                "collectors": {"build": {"command": [sys.executable, "-c", REVISION_FACTS]}},
+            }
+        )
+    )
+    monkeypatch.chdir(tree)
+    slot = 0
+    for round_ in range(3):
+        for version in ("1.0+g111", "1.0+g222"):
+            (tree / "lib.py").write_text(f"VERSION = {version!r}\n")  # the change under test: another tree
+            monkeypatch.setenv("V", version)
+            argv = ["bench", "mod.py", "bench_a", *FAST, "--no-project"]
+            assert cli.main([*argv, "--run-key", "R", "--round", str(round_), "--slot", str(slot)]) == cli.EXIT_OK
+            slot += 1
+    capsys.readouterr()
+    document = json.loads((tree / "results" / "R" / "R_bench_a_wall-time_slot-0.json").read_text())
+    assert document["coordinates"]["environment"]["system"]["build"] == {"blas": "openblas"}
+    baseline = document["provenance"]["subject_tree"]
+    assert cli.main(["compare", "--run-key", "R", "--profile", "revisions", "--baseline", baseline]) == cli.EXIT_OK
+    out = capsys.readouterr().out
+    assert "failed invariants" not in out and "bench_a" in out
