@@ -1,3 +1,30 @@
+# 0.3.0 (12/07/2026)
+
+This release makes `bx compare` more reliable, and makes the examples executable.
+
+Changes which may require action from users:
+- `bx compare --run` is renamed to `--run-key`, matching `bx bench` (#175);
+- `pyperf` is now a required dependency (#163);
+- `bx compare` defaults to 6 rounds and needs at least 4 for a verdict (was 3) (#149);
+- the significance threshold now comes from the t distribution, so comparisons with few
+  rounds raise far fewer false alarms (comparison method v2) (#150).
+
+Other improvements:
+- `bx compare` counterbalances the order of the sides, and accepts AB/BA runs (#148);
+- `bx compare` warns when both sides import the same build (#189);
+- `--exclude REGEX` leaves cases out of `bx bench` and `bx compare` (#194);
+- `bx view` charts render offline, with a vendored uPlot (#155, #162);
+- user-facing errors share one hierarchy and are reported consistently (#169, #170);
+- the examples in the documentation are executed in CI, so their output is real
+  (#147, #164);
+- multiple documentation fixes and CI hardening.
+
+The following users contributed to this release (listed alphabetically):
+
+Evgeni Burovski,
+Marco Edward Gorelli,
+Rok Mihevc
+
 # 0.2.0 (11/24/2026)
 
 This release adds multiple improvements to `benchx`:
