@@ -3,11 +3,8 @@
 A collector is a command the order names. The runner runs it once, before the
 cases, in the harness's working directory and environment, outside any timed
 region and under a time limit. It prints one JSON object of facts. The facts go
-to the artifacts in full, which is their record in provenance. Only their
-`environment` object (if they have one) goes to every result's
-`environment.system.<name>`: a coordinate must agree between the sides of a
-comparison, so a fact derived from the code under test, such as its version or
-where it was built, stays outside `environment` and is still there to verify (#97).
+to the artifacts in full, and their `environment` object (if they have one) to
+every result's `environment.system.<name>`.
 
 A collector that fails, times out, or prints anything else adds no facts and
 gives the results the warning `collector-failed`; nothing is substituted.

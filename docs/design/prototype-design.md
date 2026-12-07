@@ -83,7 +83,7 @@ round or slot, so it fails `alternating-slots`; the failure names this loop and 
 to get an alternating run. Measure mode (§5) runs the loop in one command.
 
 What differs between the environments is recorded by the user's own commands, so benchx knows no
-environment kind: a context collector (§3) prints facts about the environment it runs in as its `environment` object, which lands
+environment kind: a context collector (§3) prints facts about the environment it runs in, which land
 under `environment.system.<name>`, a part of the varying coordinate; a setup file does the same for
 declared facts. A collector with `verify: how_built` and `on_fail: warn` checks the facts a target's
 `how_built` object declares against what it found, and the comparison lists the warning beside the
@@ -407,11 +407,8 @@ the same way report the same configuration. Nobody declared these, so the detect
   `benchx.conf.json` and copied into the work order. The runner runs each command once,
   before the cases, in the harness's working directory and environment (`{root}` in an
   argument is the project root), under `timeout_s` (default 60). It prints one JSON object.
-  The runner saves it whole as an artifact, which carries its sha256, and puts its
-  `environment` object, if it has one, into every result's `environment.system.<name>`.
-  What it prints outside `environment` is provenance only: a fact that follows the code
-  under test, such as its version, would otherwise stop the sides of a `revisions`
-  comparison from agreeing (#97). A collector that fails adds no
+  The runner saves it whole as an artifact, and puts its `environment` object, if it
+  has one, into every result's `environment.system.<name>`. A collector that fails adds no
   facts and gives the results `collector-failed`. Only `before`, once per order, is
   implemented. The commands are executed, so `bx run` refuses an order that has
   collectors unless given `--allow-collectors`; `bx bench` and `bx compare` build the
