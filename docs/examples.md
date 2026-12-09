@@ -39,6 +39,10 @@ in this repository.
   `bx bench`, the local store, and `bx series` / `bx history`.
 - [`matmul-params`](examples/matmul-params.md) — one benchmark function with several parameter
   combinations (sizes, numpy and torch), and a numpy-vs-torch comparison with `bx compare`.
+
+These two examples demonstrate benchmarking C++ workloads using the Google Benchmark
+adapter:
+
 - [`arrow-demo`](examples/arrow-demo.md) — CMake + Google Benchmark walkthrough covering the
   `revisions` and `environments` comparison profiles on a small C++ suite, with the local store.
 - [`archery-local`](examples/archery-local.md) — target provider walkthrough
