@@ -18,6 +18,9 @@ The case is `strings.Methods.time_lower('str')`: one parameter combination of on
 `dtype="str"` is object dtype in pandas 2.x and the pyarrow-backed string dtype from pandas 3.0,
 so the two sides are expected to differ.
 
+The full source of the example is located ([in the github reposory]((https://github.com/benchx-dev/benchx/blob/main/examples/pandas-asv)).
+
+
 ## Set up the benchmark
 
 You need [`uv`](https://docs.astral.sh/uv/), git, and network access the first time. Then run the
@@ -245,7 +248,7 @@ enough information to specify the intent:
 - the `--baseline` value is one of the two labels.
 
 ```sh
-$ bx compare --run pandas-asv --profile environments --label env --baseline pandas-2.3.3
+$ bx compare --run-key pandas-asv --profile environments --label env --baseline pandas-2.3.3
 ```
 
 ```text
@@ -280,7 +283,7 @@ changes whenever any of its facts do. See below for details about the _context c
 ## Context collectors and environment facts
 
 *Context collectors* are the `benchx` way to collect *environment facts* which tell the sides of the comparison apart.
-In this example, we compare the two virtual environmens which differ by the pandas version, which the collector records.
+In this example, we compare the two virtual environments which differ by the pandas version, which the collector records.
 
 In this example, the collector is defined in the
 [configuration file, `benchx.conf.json`](https://github.com/benchx-dev/benchx/tree/main/examples/pandas-asv), which contains
@@ -338,13 +341,12 @@ e89d8e4c550e  pandas  strings.Methods.time_lower  wall-time [s]  est=benchx/medi
 
 ## How it is configured
 
-The source of this example 
-
-[`benchx.conf.json`](https://github.com/benchx-dev/benchx/blob/main/examples/pandas-asv/benchx.conf.json) is
-found by walking up from the working directory, so `bx` reads it when run from here:
+The configuration file,
+[`benchx.conf.json`](https://github.com/benchx-dev/benchx/blob/main/examples/pandas-asv/benchx.conf.json) is found by walking up from the working directory,
+so `bx` reads it when run from here:
 
 - `adapter`: the harness (`asv`) and its precision, in pyperf's terms: 2 processes (asv's
-  rounds) × 5 values (asv's repeat), 1 warmup, loops calibrated. Flags such as `--processes`,
+  rounds) × 5 values (asv's repeat), 1 warm-up, loops calibrated. Flags such as `--processes`,
   `--values`, `--min-time` and `--loops` override them per call. What neither gives comes from
   each benchmark's own `repeat`, `number`, `sample_time` and `warmup_time`.
 - `collectors.deps`: `describe_env.py`, a **context collector**. benchx runs it once per call,
