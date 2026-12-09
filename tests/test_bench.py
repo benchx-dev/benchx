@@ -168,6 +168,7 @@ def test_shorthand_order_is_stable(tree):
             "repetitions": {"mode": "fixed", "levels": [{"unit": "process", "n": 2}, {"unit": "value", "n": 2}]},
             "calibration": {"mode": "fixed", "n_iterations": 20},
             "warmup": {"mode": "count", "n_warmup": 1},
+            "gc": "disabled",  # stated in every pyperf order
         },
         "timeouts": {"case_s": 60, "order_s": 600},
         "run_key": "snap",

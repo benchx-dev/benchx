@@ -101,7 +101,7 @@ def results(root, run_key):
 def test_flags_become_precision_and_overrides():
     precision = harnesses.ASV.flags_to_precision(processes=3, values=4, loops=5, warmups=0)
     applied, invocation = asv.protocol(precision)
-    assert invocation == {"processes": 3, "values": 4, "loops": 5, "min_time": None, "warmups": 0}
+    assert invocation == {"processes": 3, "values": 4, "loops": 5, "min_time": None, "warmups": 0, "gc": "disabled"}
     assert applied["repetitions"]["levels"] == [{"unit": "process", "n": 3}, {"unit": "value", "n": 4}]
     assert asv.protocol(asv.default_precision())[1] == {
         "processes": 2,
@@ -109,6 +109,7 @@ def test_flags_become_precision_and_overrides():
         "loops": None,
         "min_time": None,
         "warmups": None,
+        "gc": "disabled",
     }
     with pytest.raises(bench.SessionError):
         harnesses.ASV.flags_to_precision(loops=1, min_time=0.1)
@@ -606,3 +607,30 @@ def test_a_refusal_shows_the_filter_as_it_was_typed(suite, capsys):
         "1 module(s) failed to import",
         "similar",
     ]  # the suite has a module that does not import
+
+
+def test_the_collector_is_off_while_calls_are_timed(suite):
+    (suite / "benchmarks" / "gc_probe.py").write_text(
+        "import gc\n\nclass Collector:\n    def time_off(self):\n"
+        "        if gc.isenabled():\n            raise RuntimeError('the collector ran while timed')\n"
+    )
+    assert cli.main([*ASV, "--filter", "Collector", "--run-key", "gc", "--no-ingest", *FAST]) == cli.EXIT_OK
+    (doc,) = results(suite, "gc").values()
+    assert doc["measurement"]["status"] == "success"
+    assert doc["coordinates"]["protocol"]["gc"] == "disabled"
+
+
+def test_the_config_files_gc_enabled_leaves_the_collector_as_found(suite):
+    (suite / "benchmarks" / "gc_probe.py").write_text(
+        "import gc\n\nclass Collector:\n    def time_off(self):\n"
+        "        if gc.isenabled():\n            raise RuntimeError('the collector ran while timed')\n"
+    )
+    (suite / "benchx.conf.json").write_text(
+        json.dumps(
+            {"schema_version": "benchx/config/0.1.0", "adapter": {"name": "asv", "precision": {"gc": "enabled"}}}
+        )
+    )
+    assert cli.main([*ASV, "--filter", "Collector", "--run-key", "gc", "--no-ingest", *FAST]) == cli.EXIT_OK
+    (doc,) = results(suite, "gc").values()
+    assert doc["measurement"]["status"] == "error"  # the order's policy reached the worker: the collector was on
+    assert doc["coordinates"]["protocol"]["gc"] == "enabled"

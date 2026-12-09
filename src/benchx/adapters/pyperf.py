@@ -2,9 +2,14 @@
 
 Driving: the suite is a Python module inside the target; a case is one of its
 functions. Each case gets a generated driver script (kept as an artifact) that
-runs `Runner.bench_func` in a child interpreter resolved from the child's own
-PATH. pyperf must be importable there, or the order is refused. Translating:
-one case's pyperf JSON (`-o`) to one measurement and procedure.
+hands the function to `Runner.bench_time_func` in a child interpreter resolved
+from the child's own PATH. pyperf must be importable there, or the order is
+refused. Translating: one case's pyperf JSON (`-o`) to one measurement and
+procedure.
+
+Timing is the asv adapter's (`benchx_params.timed_loop`): pyperf schedules the
+processes, warmups and loops, and the loop times the calls, with the collector off
+unless the order's `precision.gc` is "enabled" (`adapter.precision.gc` in `benchx.conf.json`).
 
 Parameters: pyperf has none of its own, so a function declares them as asv does,
 with the attributes `params` (one list of values per parameter, or one flat list)
@@ -13,8 +18,7 @@ calls the function with that combination as its positional arguments. The values
 are recorded as `workload.parameters`, in the strings `benchx_params` makes of
 them (asv's repr() strings). A filter is searched in `function(p0, p1)` for such
 a function, so its bare name selects every combination (`benchx_params.expand`).
-`setup`, `teardown` and `skip_params` are asv's, and pyperf's `bench_func` has no
-place for them.
+`setup`, `teardown` and `skip_params` are asv's and are not read.
 
 Version: a function has one, as in asv, so that an edited benchmark is not compared with its
 old self. It is the function's `version` attribute when it has one, else a hash of its source
@@ -62,7 +66,8 @@ NAME = "pyperf"
 SUITE_IS_SOURCE = True
 CONTEXT_KEY = "pyperf"
 WORKLOAD_PARAMETERS = False
-PRODUCER = {"name": "benchx/pyperf-adapter", "version": "0.2.0", "mapping_version": "pyperf-to-benchx/v1"}
+# 0.3.0: timed by `benchx_params.timed_loop`; the collector is off by default.
+PRODUCER = {"name": "benchx/pyperf-adapter", "version": "0.3.0", "mapping_version": "pyperf-to-benchx/v1"}
 
 QUANTITIES = {
     "wall-time": ("values", {"name": "wall-time", "unit": "s", "direction": "lower-is-better"}),
@@ -75,6 +80,7 @@ DEFAULTS = {
     "values": 3,
     "calibration": {"mode": "adaptive", "minimum_sample_seconds": 0.1},
     "warmup": {"mode": "count", "n_warmup": 1},
+    "gc": "disabled",  # benchx's, not pyperf's: as asv and timeit time
 }
 # With no suites[].filter, the module's functions named like this are the cases.
 DEFAULT_CASE_PREFIXES = ("bench_", "benchmark_")
@@ -93,8 +99,8 @@ def env_digest(env: dict) -> str:
     return hashlib.sha256(text.encode()).hexdigest()
 
 
-def protocol(precision: dict) -> tuple[dict, list[str]]:
-    """The full protocol that will apply, and the pyperf flags that apply it.
+def protocol(precision: dict) -> tuple[dict, dict]:
+    """The full protocol that will apply, and how `run_case` applies it: pyperf's `flags` and `gc`.
 
     pyperf repeats at two levels: worker processes, each taking a number of
     values. A level the order leaves out takes pyperf's default. `--copy-env`
@@ -139,10 +145,10 @@ def protocol(precision: dict) -> tuple[dict, list[str]]:
         "calibration": calibration,
         "warmup": warmup,
         "timer": "perf_counter",
-        "gc": "enabled",  # pyperf's loop leaves the collector as found; python_gc is recorded if a module disables it
+        "gc": precision.get("gc", DEFAULTS["gc"]),
         "environment": "inherit-all",
     }
-    return applied, flags
+    return applied, {"flags": flags, "gc": applied["gc"]}
 
 
 def _which_python(env: dict) -> str | None:
@@ -335,13 +341,15 @@ args = ()
 if index is not None:
     values, _, _ = params.normalize(getattr(func, "params", []), getattr(func, "param_names", []))
     args = params.combination(values, index)
-runner.bench_func({case!r}, func, *args)
+runner.bench_time_func({case!r}, params.timed_loop(func, args, keep_gc={keep_gc!r}))
 """
 
 
-def run_case(runnable, case, flags, env, timeout, native_path, env_names=None, harness_verbosity=0) -> dict:
-    """Run one case; never raises for harness failures, which become results. A `harness_verbosity` above 0
-    asks pyperf for `--verbose`: its workers then print a line after every value they measure."""
+def run_case(runnable, case, invocation, env, timeout, native_path, env_names=None, harness_verbosity=0) -> dict:
+    """Run one case; never raises for harness failures, which become results. `invocation` is `protocol`'s.
+    A `harness_verbosity` above 0 asks pyperf for `--verbose`: its workers then print a line after every
+    value they measure."""
+    flags = invocation["flags"]
     if env_names is None:
         env_names = snapshot.env_allowlist(env, ENV_ALLOWLIST)
     stem = native_path.name.removesuffix(".native.json")
@@ -365,6 +373,7 @@ def run_case(runnable, case, flags, env, timeout, native_path, env_names=None, h
             function=function,
             index=index,
             params=str(params.resolve()),
+            keep_gc=invocation["gc"] == "enabled",
             project=runnable.get("project") or "",
             facts=str(facts.resolve()),
         )
@@ -646,4 +655,5 @@ def default_precision() -> dict:
         },
         "calibration": dict(DEFAULTS["calibration"]),
         "warmup": dict(DEFAULTS["warmup"]),
+        "gc": DEFAULTS["gc"],
     }
