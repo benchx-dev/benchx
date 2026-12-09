@@ -606,3 +606,14 @@ def test_a_refusal_shows_the_filter_as_it_was_typed(suite, capsys):
         "1 module(s) failed to import",
         "similar",
     ]  # the suite has a module that does not import
+
+
+def test_the_collector_is_off_while_calls_are_timed(suite):
+    (suite / "benchmarks" / "gc_probe.py").write_text(
+        "import gc\n\nclass Collector:\n    def time_off(self):\n"
+        "        if gc.isenabled():\n            raise RuntimeError('the collector ran while timed')\n"
+    )
+    assert cli.main([*ASV, "--filter", "Collector", "--run-key", "gc", "--no-ingest", *FAST]) == cli.EXIT_OK
+    (doc,) = results(suite, "gc").values()
+    assert doc["measurement"]["status"] == "success"
+    assert doc["coordinates"]["protocol"]["gc"] == "disabled"

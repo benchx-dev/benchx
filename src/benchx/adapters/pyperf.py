@@ -2,9 +2,14 @@
 
 Driving: the suite is a Python module inside the target; a case is one of its
 functions. Each case gets a generated driver script (kept as an artifact) that
-runs `Runner.bench_func` in a child interpreter resolved from the child's own
-PATH. pyperf must be importable there, or the order is refused. Translating:
-one case's pyperf JSON (`-o`) to one measurement and procedure.
+hands the function to `Runner.bench_time_func` in a child interpreter resolved
+from the child's own PATH. pyperf must be importable there, or the order is
+refused. Translating: one case's pyperf JSON (`-o`) to one measurement and
+procedure.
+
+Timing is the asv adapter's (`benchx_params.timed_loop`): pyperf schedules the
+processes, warmups and loops, and the loop times the calls, with the collector
+left as found, as `bench_func` does.
 
 Parameters: pyperf has none of its own, so a function declares them as asv does,
 with the attributes `params` (one list of values per parameter, or one flat list)
@@ -13,8 +18,7 @@ calls the function with that combination as its positional arguments. The values
 are recorded as `workload.parameters`, in the strings `benchx_params` makes of
 them (asv's repr() strings). A filter is searched in `function(p0, p1)` for such
 a function, so its bare name selects every combination (`benchx_params.expand`).
-`setup`, `teardown` and `skip_params` are asv's, and pyperf's `bench_func` has no
-place for them.
+`setup`, `teardown` and `skip_params` are asv's and are not read.
 
 Version: a function has one, as in asv, so that an edited benchmark is not compared with its
 old self. It is the function's `version` attribute when it has one, else a hash of its source
@@ -335,7 +339,7 @@ args = ()
 if index is not None:
     values, _, _ = params.normalize(getattr(func, "params", []), getattr(func, "param_names", []))
     args = params.combination(values, index)
-runner.bench_func({case!r}, func, *args)
+runner.bench_time_func({case!r}, params.timed_loop(func, args, keep_gc=True))
 """
 
 
