@@ -4,6 +4,11 @@
   adapter hands it to `bench_time_func` instead of using `bench_func`. The asv adapter no longer
   unpacks the arguments at every call, so a very fast benchmark reads a few ns lower without params
   and about 15 ns higher with them (a call through `functools.partial`).
+- The garbage collector is off while calls are timed in both adapters. `adapter.precision.gc` in
+  `benchx.conf.json` (`"disabled"`, the default, or `"enabled"`) sets it; there is no flag. The work
+  order's precision has a new optional `gc`, which Google Benchmark refuses. pyperf-adapter results
+  made before recorded `gc: enabled`, so they do not compare with new ones unless the config says
+  `"enabled"`.
 
 
 # 0.3.0 (12/07/2026)

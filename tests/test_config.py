@@ -186,6 +186,29 @@ def test_google_benchmark_precision_comes_from_the_same_layers():
     assert (precision["repetitions"], precision["warmup"]) == (3, {"mode": "time", "seconds": 0.1})
 
 
+@pytest.mark.parametrize("harness", [harnesses.PYPERF, harnesses.ASV])
+def test_the_collector_policy_is_off_unless_the_config_file_says_enabled_and_no_flag_sets_it(harness):
+    assert harness.precision({})["gc"] == "disabled"  # stated in every order
+    assert harness.precision({}, {"gc": "enabled"})["gc"] == "enabled"
+    assert "gc" not in harness.FLAGS
+
+
+def test_a_collector_policy_the_schema_does_not_know_is_refused(tmp_path):
+    (tmp_path / "benchx.conf.json").write_text(
+        json.dumps({"schema_version": "benchx/config/0.1.0", "adapter": {"name": "pyperf", "precision": {"gc": "off"}}})
+    )
+    with pytest.raises(config.ConfigError, match="gc"):
+        config.load(tmp_path)
+
+
+def test_google_benchmark_has_no_collector_to_configure():
+    from benchx.adapters import gbench
+    from benchx.adapters.base import Unsupported
+
+    with pytest.raises(Unsupported, match="no garbage collector"):
+        gbench.protocol({"repetitions": 3, "gc": "disabled"})
+
+
 # --- bx config -----------------------------------------------------------------------
 
 

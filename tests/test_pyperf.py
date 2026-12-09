@@ -321,15 +321,17 @@ def _case_run(tmp, tree, flags, case, env=None):
     env = {**os.environ, **(env or {})}
     runnable = adapter.locate(tree, "mod.py", env)
     applied, invocation = adapter.protocol(PRECISION)
+    if flags is not None:
+        invocation = {**invocation, "flags": flags}
     native = tmp / "case" / "0000.native.json"
     native.parent.mkdir(exist_ok=True)
-    return runnable, env, adapter.run_case(runnable, case, flags if flags is not None else invocation, env, 60, native)
+    return runnable, env, adapter.run_case(runnable, case, invocation, env, 60, native)
 
 
 def test_scrubbing_is_real_without_copy_env(tmp, tree):
     """The negative case: pyperf alone scrubs the environment, so the test above would catch it."""
     _, invocation = adapter.protocol(PRECISION)
-    without = [f for f in invocation if f != "--copy-env"]
+    without = [f for f in invocation["flags"] if f != "--copy-env"]
     _, _, run = _case_run(tmp, tree, without, "needs_openblas", env={"OPENBLAS_NUM_THREADS": "1"})
     assert run["exit_status"] != 0 and run["native"] is None
     assert "OPENBLAS_NUM_THREADS is missing" in run["stderr"]
@@ -337,7 +339,7 @@ def test_scrubbing_is_real_without_copy_env(tmp, tree):
 
 def test_scrubbed_workers_are_reported_as_env_mismatch(tmp, tree):
     _, invocation = adapter.protocol(PRECISION)
-    without = [f for f in invocation if f != "--copy-env"]
+    without = [f for f in invocation["flags"] if f != "--copy-env"]
     _, _, run = _case_run(tmp, tree, without, "f")
     assert run["native"] is not None
     facts, warnings = adapter.observed_environment(run, "f", NAMES)
@@ -594,10 +596,22 @@ def test_the_runner_records_the_order_the_parameters_were_declared_in(tmp, param
     assert plain and all("parameter_names" not in d["provenance"]["info"] for d in plain)  # nothing to put in order
 
 
-def test_the_collector_is_left_as_found_while_calls_are_timed(tmp, tree):
+def test_the_collector_is_off_while_calls_are_timed(tmp, tree):
+    (tree / "mod.py").write_text(
+        "import gc\n\ndef f():\n    if gc.isenabled():\n        raise RuntimeError('the collector ran while timed')\n"
+    )
+    (doc,) = run_order(tmp, pyperf_order(tree, "gc-off"), "gc-off")
+    assert outcome(doc)["status"] == "success"
+    assert doc["coordinates"]["protocol"]["gc"] == "disabled"
+
+
+def test_the_orders_gc_enabled_leaves_the_collector_as_found(tmp, tree):
     (tree / "mod.py").write_text(
         "import gc\n\ndef f():\n    if not gc.isenabled():\n        raise RuntimeError('the collector was off')\n"
     )
-    (doc,) = run_order(tmp, pyperf_order(tree, "gc-found"), "gc-found")
-    assert outcome(doc)["status"] == "success"
-    assert doc["coordinates"]["protocol"]["gc"] == "enabled"
+    default, enabled = pyperf_order(tree, "gc-default"), pyperf_order(tree, "gc-enabled")
+    enabled["precision"]["gc"] = "enabled"
+    (off,), (on,) = run_order(tmp, default, "gc-default"), run_order(tmp, enabled, "gc-enabled")
+    assert outcome(off)["status"] == "error"  # off by default, so this function saw it off
+    assert outcome(on)["status"] == "success"
+    assert on["coordinates"]["protocol"]["gc"] == "enabled"
