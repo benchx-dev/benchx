@@ -1,3 +1,11 @@
+# Unreleased
+
+- The pyperf and asv adapters time calls with one loop (`benchx_params.timed_loop`); the pyperf
+  adapter hands it to `bench_time_func` instead of using `bench_func`. The asv adapter no longer
+  unpacks the arguments at every call, so a very fast benchmark reads a few ns lower without params
+  and about 15 ns higher with them (a call through `functools.partial`).
+
+
 # 0.3.0 (12/07/2026)
 
 This release makes `bx compare` more reliable, and makes the examples executable.

@@ -592,3 +592,12 @@ def test_the_runner_records_the_order_the_parameters_were_declared_in(tmp, param
     plain = [d for d in docs if d["coordinates"]["workload"]["name"] == "bench_plain"]
     assert sort and all(d["provenance"]["info"]["parameter_names"] == ["n", "key"] for d in sort)
     assert plain and all("parameter_names" not in d["provenance"]["info"] for d in plain)  # nothing to put in order
+
+
+def test_the_collector_is_left_as_found_while_calls_are_timed(tmp, tree):
+    (tree / "mod.py").write_text(
+        "import gc\n\ndef f():\n    if not gc.isenabled():\n        raise RuntimeError('the collector was off')\n"
+    )
+    (doc,) = run_order(tmp, pyperf_order(tree, "gc-found"), "gc-found")
+    assert outcome(doc)["status"] == "success"
+    assert doc["coordinates"]["protocol"]["gc"] == "enabled"
