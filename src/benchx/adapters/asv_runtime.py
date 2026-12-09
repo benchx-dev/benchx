@@ -224,13 +224,13 @@ class Benchmark:
                 setup()
         return self.setup_cache()
 
-    def time_func(self):
+    def time_func(self, keep_gc=False):
         """pyperf's time_func(loops): seconds for `loops` calls, the collector off as
-        under asv. With setup hooks, `setup_scope` says how often they run, outside
+        under asv unless `keep_gc`. With setup hooks, `setup_scope` says how often they run, outside
         the timed region: "call" (the default, as asv_runner >= 0.3.0: asv#966,
         asv_runner#53) before every call, so every call sees freshly set-up state;
         "sample" (proposed in asv#1613) once per value, the calls of a value sharing it."""
-        timed = params_.timed_loop(self.func, self._args(), self.timer)
+        timed = params_.timed_loop(self.func, self._args(), self.timer, keep_gc)
         fresh = [True]  # the first value (or call) uses the setup the driver ran
         if not self.setups or self.declared.get("setup_scope", "call") == "sample":
 

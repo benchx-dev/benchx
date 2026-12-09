@@ -196,8 +196,9 @@ sys.exit(status)
 """
 
 
-def run_case(runnable, case, flags, env, timeout, native_path, env_names=None, harness_verbosity=0) -> dict:
-    """One pyperf run for the case, from the target; never raises for harness failures, which become results."""
+def run_case(runnable, case, invocation, env, timeout, native_path, env_names=None, harness_verbosity=0) -> dict:
+    """One pyperf run for the case, from the target; never raises for harness failures, which become results.
+    `invocation` is `protocol`'s."""
     return pyperf.run_driver(
         "pytest",
         RUNTIME,
@@ -206,7 +207,7 @@ def run_case(runnable, case, flags, env, timeout, native_path, env_names=None, h
         {"benchmark": runnable["cases"][case]},
         runnable=runnable,
         case=case,
-        flags=flags,
+        flags=invocation["flags"],
         env=env,
         env_names=snapshot.env_allowlist(env, ENV_ALLOWLIST) if env_names is None else env_names,
         timeout=timeout,
