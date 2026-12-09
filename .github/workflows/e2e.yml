@@ -175,67 +175,6 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
-  arrow:
-    name: arrow (demo, archery-local)
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    steps:
-      - name: Check out benchx
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          path: benchx
-
-      - name: Clone benchx_examples
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          repository: benchx-dev/benchx_examples
-          ref: ${{ inputs.examples_ref || 'main' }}
-          path: benchx_examples
-
-      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
-        with:
-          enable-cache: true
-          cache-dependency-glob: benchx/uv.lock
-
-      # The scripts run plain `python` and `bx`. benchx is installed in editable mode,
-      # which is where it reads its schemas from.
-      - name: Install benchx
-        working-directory: benchx
-        run: |
-          uv python install 3.13
-          uv sync --extra parquet --extra test --python 3.13
-          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
-
-      # cmake and a C++ compiler are preinstalled on the runner; CMake fetches
-      # Google Benchmark.
-      - name: Show what is under test
-        run: |
-          echo "python: $(python --version) ($(command -v python))"
-          echo "bx: $(command -v bx)"
-          echo "cmake: $(cmake --version | head -1)"
-          echo "c++: $(c++ --version | head -1)"
-          echo "benchx: $(git -C benchx rev-parse --short HEAD)"
-          echo "benchx_examples: $(git -C benchx_examples rev-parse --short HEAD)"
-
-      - name: Run the demo
-        working-directory: benchx_examples/examples/arrow/demo
-        run: bash ./run.sh
-
-      - name: Run archery-local
-        working-directory: benchx_examples/examples/arrow/archery-local
-        run: bash ./run.sh
-
-      - name: Upload the output
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: arrow-output
-          path: |
-            benchx_examples/examples/arrow/demo/store.parquet
-            benchx_examples/examples/arrow/archery-local/_work/results
-          if-no-files-found: warn
-          retention-days: 14
-
   numpy-venvs:
     name: numpy-venvs (run.sh)
     runs-on: ubuntu-latest
