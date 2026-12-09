@@ -626,7 +626,9 @@ def test_the_config_files_gc_enabled_leaves_the_collector_as_found(suite):
         "        if gc.isenabled():\n            raise RuntimeError('the collector ran while timed')\n"
     )
     (suite / "benchx.conf.json").write_text(
-        json.dumps({"schema_version": "benchx/config/0.1.0", "adapter": {"name": "asv", "precision": {"gc": "enabled"}}})
+        json.dumps(
+            {"schema_version": "benchx/config/0.1.0", "adapter": {"name": "asv", "precision": {"gc": "enabled"}}}
+        )
     )
     assert cli.main([*ASV, "--filter", "Collector", "--run-key", "gc", "--no-ingest", *FAST]) == cli.EXIT_OK
     (doc,) = results(suite, "gc").values()
