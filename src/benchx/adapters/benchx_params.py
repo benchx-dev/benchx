@@ -29,11 +29,12 @@ def stable_repr(obj) -> str:
     return text
 
 
-def source_version(func):
+def source_version(func, decorators=True):
     """The version of a benchmark function, as asv has it: an explicit `version` attribute (any value,
     kept as a string), else a SHA-256 of its source text, which is what asv_runner hashes for a plain
     function: the lines stripped of trailing whitespace, dedented. Comments and docstrings count. What the
-    function calls, its `params` and the library under test do not. None when the source cannot be read
+    function calls, its `params` and the library under test do not, nor, without `decorators`, the lines
+    before `def` (pytest's marks, such as a `parametrize` list). None when the source cannot be read
     (a built-in, code made by `exec`) and no version is declared."""
     declared = getattr(func, "version", None)
     if declared is not None:
@@ -42,6 +43,9 @@ def source_version(func):
         lines, _ = inspect.getsourcelines(func)
     except (OSError, TypeError):
         return None
+    if not decorators:
+        defined = itertools.dropwhile(lambda line: not line.lstrip().startswith(("def ", "async def ")), lines)
+        lines = list(defined) or lines  # a lambda has no `def`
     source = textwrap.dedent("\n".join(line.rstrip() for line in lines)).rstrip()
     return hashlib.sha256(source.encode("utf-8")).hexdigest()
 

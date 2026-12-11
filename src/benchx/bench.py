@@ -4,8 +4,8 @@
 resolves the target and builds the order the way a comparison session does
 (no round, no slot, no comparison). What is left here is the shorthand
 `bx bench MODULE.py [FUNCTION ...]`, which names a Python module's checkout as
-the target and the module's path in it as the suite, its asv counterpart
-`bx bench PATH --adapter asv`, and the table that summarizes the results.
+the target and the module's path in it as the suite, its asv and
+pytest-benchmark counterparts `bx bench PATH --adapter asv|pytest-benchmark`, and the table that summarizes the results.
 """
 
 import json
@@ -22,11 +22,13 @@ logger = logging.getLogger(__name__)
 
 
 def tree_of(module: Path, tree=None) -> Path:
-    """The tree being measured: --tree, else the module's git checkout, else its directory."""
+    """The tree being measured: --tree, else the module's git checkout, else its directory. `module`
+    may be a directory (asv's benchmark directory): its checkout is looked for from itself, so a
+    checkout's top directory is its own tree."""
     if tree:
         logger.debug("the shorthand's tree is %s, from --tree", Path(tree).resolve())
         return Path(tree).resolve()
-    top = snapshot._run(["git", "rev-parse", "--show-toplevel"], cwd=module.parent)
+    top = snapshot._run(["git", "rev-parse", "--show-toplevel"], cwd=module if module.is_dir() else module.parent)
     if top:
         logger.debug("the shorthand's tree is %s, the git checkout of %s", Path(top).resolve(), module)
         return Path(top).resolve()
@@ -39,11 +41,15 @@ def module_target(module, tree=None) -> tuple[str, str]:
     module = Path(module).resolve()
     if not module.is_file():
         raise SessionError(f"no such module: {module}")
-    root = tree_of(module, tree)
+    return _in_tree(module, tree_of(module, tree))
+
+
+def _in_tree(path: Path, root: Path) -> tuple[str, str]:
+    """A shorthand's target and suite: the tree `root`, and `path` in it."""
     try:
-        suite = module.relative_to(root).as_posix()
+        suite = path.relative_to(root).as_posix()
     except ValueError:
-        raise SessionError(f"{module} is not inside the tree {root}; give --tree") from None
+        raise SessionError(f"{path} is not inside the tree {root}; give --tree") from None
     logger.debug("the shorthand's suite is %s", suite)
     return str(root), suite
 
@@ -63,11 +69,16 @@ def asv_target(path, tree=None) -> tuple[str, str]:
             break
     if not benchmark_dir.is_dir():
         raise SessionError(f"no such benchmark directory: {benchmark_dir}")
-    root = tree_of(benchmark_dir, tree)
-    try:
-        return str(root), benchmark_dir.relative_to(root).as_posix()
-    except ValueError:
-        raise SessionError(f"{benchmark_dir} is not inside the tree {root}; give --tree") from None
+    return _in_tree(benchmark_dir, tree_of(benchmark_dir, tree))
+
+
+def tests_target(path, tree=None) -> tuple[str, str]:
+    """The pytest-benchmark shorthand's target and suite: `path` is a test file or a directory of tests,
+    the target is its tree (`tree_of`) and the suite its path in it."""
+    path = Path(path).resolve()
+    if not path.exists():
+        raise SessionError(f"no such test file or directory: {path}")
+    return _in_tree(path, tree_of(path, tree))
 
 
 def summarize(files) -> list[dict]:
