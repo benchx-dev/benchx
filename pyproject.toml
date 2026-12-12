@@ -28,7 +28,7 @@ Repository = "https://github.com/benchx-dev/benchx"
 
 [project.optional-dependencies]
 parquet = ["pyarrow>=19"]
-test = ["pytest", "asv_runner", "markdown-it-py"]
+test = ["pytest", "asv_runner", "markdown-it-py", "pytest-benchmark", "pytest-xdist"]
 
 [project.scripts]
 bx = "benchx.cli:main"
@@ -108,5 +108,6 @@ ignore = [
 [tool.ruff.lint.per-file-ignores]
 "src/benchx/cli.py" = ["T20"]                  # CLI output
 "src/benchx/adapters/asv_runtime.py" = ["T20"] # standalone worker prints JSON to stdout
+"src/benchx/adapters/pytest_runtime.py" = ["T20"] # likewise, and its reasons to stderr
 "tests/**/*.py" = ["E402", "T20"]              # imports after pytest.importorskip(); test helpers
 "tools/**/*.py" = ["T20"]                      # CLI scripts

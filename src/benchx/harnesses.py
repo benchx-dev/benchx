@@ -16,9 +16,11 @@ Each harness has
     suite_entry(suite, filter) -> one `suites[]` entry
     BARE_PATH_KIND          what a bare path names for this harness: a `build`
                             directory or a `working_tree`
-    NAMES_TAKE_ARGUMENTS    whether a case name may be followed by `(arguments)`, one
-                            combination of a parametrized benchmark; a bare name then
-                            selects all of them (see `exact_filter`)
+    ARGUMENTS               the regex of what may follow a case name: one combination of
+                            a parametrized benchmark (`(…)`, or `[…]` in pytest's node
+                            ids) or, in pytest's, a class's test (`::…`), a bare name then
+                            selecting all of them; empty when names take none (see
+                            `exact_filter`)
 """
 
 import re
@@ -26,19 +28,20 @@ import re
 from . import adapters, config, core
 from .errors import SessionError
 
+PARENTHESIZED = r"(\(.*\))?"  # `name(p0, p1)`, as pyperf and asv name a parametrized benchmark's cases
 
-def exact_filter(names, arguments=False) -> str | None:
+
+def exact_filter(names, arguments: str = "") -> str | None:
     """Exact case names as one regex; None leaves the adapter's default case set.
 
-    With `arguments`, a name may be followed by `(…)`: the filter is searched in
-    `name(p0, p1)` for a parametrized benchmark, so the name alone then selects every
-    combination and `name(10, 'a')` one, as `asv run --bench` does. The name stays
+    `arguments` is the regex of what may follow a name (`Harness.ARGUMENTS`): the filter is
+    searched in `name(p0, p1)` for a parametrized benchmark, so the name alone then selects
+    every combination and `name(10, 'a')` one, as `asv run --bench` does. The name stays
     exact: `time_sum` does not select `time_sum_fast`.
     """
     if not names:
         return None
-    tail = r"(\(.*\))?" if arguments else ""
-    return "^(" + "|".join(re.escape(n) for n in names) + ")" + tail + "$"
+    return "^(" + "|".join(re.escape(n) for n in names) + ")" + arguments + "$"
 
 
 def excluding(case_filter, exclude) -> str | None:
@@ -57,7 +60,7 @@ class Harness:
     FAMILY: str  # harnesses of one family take the same precision, so one `adapter` block of the config serves all
     FLAGS: tuple[str, ...] = ()
     BARE_PATH_KIND: str
-    NAMES_TAKE_ARGUMENTS = False
+    ARGUMENTS = ""
     DEFAULT_CASE_TIMEOUT_S: float = config.DEFAULTS["timeouts.case_s"]
 
     def suite_entry(self, suite: str, filter: str | None = None) -> dict:
@@ -122,7 +125,7 @@ class Pyperf(Harness):
     FAMILY = "pyperf"  # asv, timed by pyperf, inherits it
     FLAGS = ("processes", "values", "min_time", "loops", "warmups")
     BARE_PATH_KIND = "working_tree"  # the module is run as found; the path is its own source
-    NAMES_TAKE_ARGUMENTS = True  # a function with params is one case per combination
+    ARGUMENTS = PARENTHESIZED  # a function with params is one case per combination
     DEFAULT_PROCESSES: int = adapters.pyperf.DEFAULTS["processes"]
     DEFAULT_VALUES: int = adapters.pyperf.DEFAULTS["values"]
 
@@ -165,17 +168,28 @@ class Asv(Pyperf):
         )
 
 
+class PytestBenchmark(Pyperf):
+    """pytest-benchmark's test format, timed by pyperf: pyperf's flags, config file and defaults."""
+
+    name = "pytest-benchmark"
+    # A node id without its `[…]` selects every parametrization, and a class's every test, as pytest's does.
+    ARGUMENTS = r"(::.*|\[.*\])?"
+    # Every pyperf worker is a pytest session of its own, which imports the conftest.py and the project again.
+    DEFAULT_CASE_TIMEOUT_S: float = 600
+
+
 GOOGLE_BENCHMARK = GoogleBenchmark()
 PYPERF = Pyperf()
 ASV = Asv()
-HARNESSES = {h.name: h for h in (GOOGLE_BENCHMARK, PYPERF, ASV)}
+PYTEST_BENCHMARK = PytestBenchmark()
+HARNESSES = {h.name: h for h in (GOOGLE_BENCHMARK, PYPERF, ASV, PYTEST_BENCHMARK)}
 # Every precision flag some harness takes, each once, in a stable order (for a CLI).
 FLAG_NAMES = tuple(dict.fromkeys(name for h in HARNESSES.values() for name in h.FLAGS))
 
 
 def same_family(a: str, b: str) -> bool:
-    """Whether harnesses `a` and `b` take the same precision, as pyperf and asv do (asv is timed by
-    pyperf). An unknown name is in no family."""
+    """Whether harnesses `a` and `b` take the same precision, as pyperf, asv and pytest-benchmark do
+    (the last two are timed by pyperf). An unknown name is in no family."""
     first, second = HARNESSES.get(a), HARNESSES.get(b)
     return first is not None and second is not None and first.FAMILY == second.FAMILY
 

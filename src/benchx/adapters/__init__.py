@@ -1,8 +1,8 @@
 """Harness adapters (harness-adapter.md). The contract is in `base`."""
 
-from . import asv, gbench, pyperf
+from . import asv, gbench, pyperf, pytestbench
 
-ADAPTERS = {asv.NAME: asv, gbench.NAME: gbench, pyperf.NAME: pyperf}
+ADAPTERS = {m.NAME: m for m in (asv, gbench, pyperf, pytestbench)}
 
 
 def get(name: str):
