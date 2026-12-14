@@ -34,13 +34,14 @@ def stable_repr(obj) -> str:
     return text
 
 
-def timed_loop(func, args=(), timer=time.perf_counter, keep_gc=False):
-    """pyperf's `time_func(loops)` for `func(*args)`: one clock reading before and one after a batch of
-    calls, as pyperf's `bench_func` does, with the collector off while they run unless `keep_gc`.
+def timed_loop(func, args=(), timer=time.perf_counter, keep_gc=False, kwargs=None):
+    """pyperf's `time_func(loops)` for `func(*args, **kwargs)`: one clock reading before and one after a
+    batch of calls, as pyperf's `bench_func` does, with the collector off while they run unless `keep_gc`.
     What the last call returned is `run.last`, set once the clock has stopped: the loop stores nothing
-    at the other calls, so a very fast function reads no slower for it."""
-    if args:
-        func = functools.partial(func, *args)
+    at the other calls, so a very fast function reads no slower for it. The arguments are bound once with
+    `functools.partial`; a call without any is a plain call, which a `partial` would make slower."""
+    if args or kwargs:
+        func = functools.partial(func, *args, **(kwargs or {}))
 
     def run(loops):
         local_func, local_timer = func, timer  # fast locals, as in pyperf's loop

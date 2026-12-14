@@ -23,7 +23,6 @@ garbage collector is off while they run unless the order's `precision.gc` is "en
 is what `benchmark(...)` returns.
 """
 
-import functools
 import importlib.util
 import json
 import os
@@ -153,12 +152,6 @@ def list_suite(root, suite) -> dict:
     return {"benchmarks": lister.benchmarks, "other": lister.other, "failed": lister.failed, "exit": code}
 
 
-def _bound(function, args, kwargs):
-    """`function` and `args` as `timed_loop` takes them: positional arguments only, so keyword
-    arguments go through `functools.partial`, and a call without any is a plain call."""
-    return (functools.partial(function, *args, **kwargs), ()) if kwargs else (function, args)
-
-
 class Fixture:
     """The `benchmark` fixture: calling it times the function with pyperf, in this worker."""
 
@@ -179,7 +172,7 @@ class Fixture:
         return time_func.last
 
     def __call__(self, function, /, *args, **kwargs):
-        return self._time(params_.timed_loop(*_bound(function, args, kwargs), keep_gc=self._keep_gc))
+        return self._time(params_.timed_loop(function, args, keep_gc=self._keep_gc, kwargs=kwargs))
 
     def pedantic(
         self, target, args=(), kwargs=None, setup=None, teardown=None, rounds=1, warmup_rounds=0, iterations=1
@@ -204,7 +197,7 @@ class Fixture:
                 if made and (args or kwargs):  # as pytest-benchmark does
                     raise TypeError("Can't use `args` or `kwargs` if `setup` returns the arguments.")
                 call_args, call_kwargs = made if made else (args, kwargs)
-                timed = params_.timed_loop(*_bound(target, call_args, call_kwargs), keep_gc=self._keep_gc)
+                timed = params_.timed_loop(target, call_args, keep_gc=self._keep_gc, kwargs=call_kwargs)
                 total += timed(1)  # not around setup and teardown
                 if teardown is not None:
                     teardown(*call_args, **call_kwargs)
