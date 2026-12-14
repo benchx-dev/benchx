@@ -183,6 +183,20 @@ def test_timed_loop_reads_the_clock_once_before_and_once_after_the_calls(loops):
     assert calls == [(1, 2)] * loops  # the arguments are bound once and passed to every call
 
 
+def test_timed_loop_passes_keyword_arguments_to_every_call():
+    calls = []
+    params.timed_loop(lambda *args, **kwargs: calls.append((args, kwargs)), (1,), kwargs={"x": 2})(3)
+    assert calls == [((1,), {"x": 2})] * 3
+
+
+def test_timed_loop_binds_nothing_for_a_call_without_arguments(monkeypatch):
+    def refuse(*args, **kwargs):
+        raise AssertionError("a call without arguments went through functools.partial")
+
+    monkeypatch.setattr(params.functools, "partial", refuse)
+    params.timed_loop(lambda: None, (), kwargs={})(2)
+
+
 @pytest.mark.parametrize("loops", [1, 5])
 def test_timed_loop_keeps_what_the_last_call_returned(loops):
     returned = iter(range(1, 100))
