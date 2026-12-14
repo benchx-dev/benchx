@@ -306,6 +306,57 @@ def test_pedantic_setup_and_teardown_run_untimed_around_every_call(suite, capsys
     assert document["provenance"]["info"]["pytest_benchmark"]["pedantic"] == {"rounds": 3}
 
 
+COLLECTOR = textwrap.dedent("""
+    import gc
+
+    def test_plain(benchmark):
+        def f():
+            if not gc.isenabled():
+                raise RuntimeError("the collector was off")
+        benchmark(f)
+
+    def test_pedantic(benchmark):
+        def setup():
+            if not gc.isenabled():
+                raise RuntimeError("the collector was off in setup")
+            return (), {}
+
+        def f():
+            if not gc.isenabled():
+                raise RuntimeError("the collector was off")
+        benchmark.pedantic(f, setup=setup)
+""")
+
+
+def test_the_collector_is_off_while_calls_are_timed_and_on_in_setup(suite):
+    (suite / "benchmarks" / "test_bm.py").write_text(COLLECTOR)
+    assert cli.main([*PB, "--tree", str(suite), "--run-key", "gc", "--no-ingest", *FAST]) == cli.EXIT_OK
+    found = results(suite, "gc")
+    # off by default, so each function saw it off; the setup before a call saw it as found (on)
+    assert found[(f"{FILE}::test_plain", "{}")]["measurement"]["status"] == "error"
+    assert found[(f"{FILE}::test_pedantic", "{}")]["measurement"]["status"] == "error"
+    assert {d["coordinates"]["protocol"]["gc"] for d in found.values()} == {"disabled"}
+    # the call raised, not setup, which ran before it with the collector as found
+    message = found[(f"{FILE}::test_pedantic", "{}")]["provenance"]["info"]["message"]
+    assert message == "RuntimeError: the collector was off"
+
+
+def test_the_config_files_gc_enabled_leaves_the_collector_as_found(suite):
+    (suite / "benchmarks" / "test_bm.py").write_text(COLLECTOR)
+    (suite / "benchx.conf.json").write_text(
+        json.dumps(
+            {
+                "schema_version": "benchx/config/0.1.0",
+                "adapter": {"name": "pytest-benchmark", "precision": {"gc": "enabled"}},
+            }
+        )
+    )
+    assert cli.main([*PB, "--tree", str(suite), "--run-key", "gc", "--no-ingest", *FAST]) == cli.EXIT_OK
+    found = results(suite, "gc")
+    assert {d["measurement"]["status"] for d in found.values()} == {"success"}
+    assert {d["coordinates"]["protocol"]["gc"] for d in found.values()} == {"enabled"}
+
+
 def test_a_test_whose_parameters_have_the_same_repr_is_left_out(suite, capsys):
     """They would be one workload, and which pytest id each kept is no identity to keep a series by."""
     (suite / "benchmarks" / "test_bm.py").write_text(
