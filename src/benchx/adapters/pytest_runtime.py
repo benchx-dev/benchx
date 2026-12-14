@@ -16,8 +16,13 @@ Supported, once per test as in pytest-benchmark: `benchmark(fn, *args, **kwargs)
 around every call, outside the timing. pedantic's `rounds`, `warmup_rounds` and `iterations`
 are not applied: precision is the work order's; those given other than pytest-benchmark's
 defaults are recorded (`run_case`'s `facts`). `benchmark.weave` fails the case.
+
+The garbage collector is off while the calls are timed, as in the other adapters, unless the
+order's `precision.gc` is "enabled" (`keep_gc`): pytest-benchmark's own `disable_gc` is not read.
 """
 
+import contextlib
+import gc
 import importlib.util
 import json
 import os
@@ -147,11 +152,25 @@ def list_suite(root, suite) -> dict:
     return {"benchmarks": lister.benchmarks, "other": lister.other, "failed": lister.failed, "exit": code}
 
 
+@contextlib.contextmanager
+def collector(keep_gc):
+    """The garbage collector off while the block runs, unless `keep_gc`; as found after it."""
+    enabled = gc.isenabled()
+    if not keep_gc:
+        gc.disable()
+    try:
+        yield
+    finally:
+        if enabled:
+            gc.enable()
+
+
 class Fixture:
     """The `benchmark` fixture: calling it times the function with pyperf, in this worker."""
 
-    def __init__(self, runner, case, node):
+    def __init__(self, runner, case, node, keep_gc=False):
         self._runner, self._case, self._value, self.used, self.done = runner, case, None, False, False
+        self._keep_gc = keep_gc
         self.requested = {}  # pedantic's precision, where it differs from pytest-benchmark's defaults
         self.name, self.group, self.extra_info, self.disabled = node.name, None, {}, False
 
@@ -166,10 +185,11 @@ class Fixture:
 
     def __call__(self, function, /, *args, **kwargs):
         def time_func(loops):
-            start = time.perf_counter()
-            for _ in range(loops):
-                value = function(*args, **kwargs)
-            elapsed = time.perf_counter() - start
+            with collector(self._keep_gc):
+                start = time.perf_counter()
+                for _ in range(loops):
+                    value = function(*args, **kwargs)
+                elapsed = time.perf_counter() - start
             self._value = value  # outside the timing
             return elapsed
 
@@ -198,9 +218,10 @@ class Fixture:
                 if made and (args or kwargs):  # as pytest-benchmark does
                     raise TypeError("Can't use `args` or `kwargs` if `setup` returns the arguments.")
                 call_args, call_kwargs = made if made else (args, kwargs)
-                start = time.perf_counter()
-                value = target(*call_args, **call_kwargs)
-                total += time.perf_counter() - start
+                with collector(self._keep_gc):  # not around setup and teardown
+                    start = time.perf_counter()
+                    value = target(*call_args, **call_kwargs)
+                    total += time.perf_counter() - start
                 if teardown is not None:
                     teardown(*call_args, **call_kwargs)
             self._value = value
@@ -221,13 +242,13 @@ class Fixture:
 class Worker:
     """Runs the one test that is the case; the fixture hands its function to pyperf."""
 
-    def __init__(self, runner, case, skipped_path):
-        self.runner, self.case, self.skipped_path = runner, case, skipped_path
+    def __init__(self, runner, case, skipped_path, keep_gc=False):
+        self.runner, self.case, self.skipped_path, self.keep_gc = runner, case, skipped_path, keep_gc
         self.fixture, self.outcome, self.selected, self.message = None, None, 0, None
 
     @pytest.fixture(name=FIXTURE)
     def benchmark(self, request):
-        self.fixture = Fixture(self.runner, self.case, request.node)
+        self.fixture = Fixture(self.runner, self.case, request.node, self.keep_gc)
         return self.fixture
 
     def pytest_collection_modifyitems(self, session, config, items):
@@ -270,11 +291,12 @@ class Worker:
             self.message = (message.splitlines() or ["the test failed"])[0]
 
 
-def run_case(runner, root, case, skipped_path, facts=None) -> int:
+def run_case(runner, root, case, skipped_path, facts=None, keep_gc=False) -> int:
     """The exit status of the worker: 0 when the case was timed or skipped itself. Otherwise the
     reason is the line on stderr that the adapter's `translate` reports (`pytestbench.MESSAGE`);
-    pytest's own report went to stdout. pedantic's requested precision, if any, goes into `facts`."""
-    worker = Worker(runner, case, skipped_path)
+    pytest's own report went to stdout. pedantic's requested precision, if any, goes into `facts`.
+    The collector is off while calls are timed unless `keep_gc`."""
+    worker = Worker(runner, case, skipped_path, keep_gc)
     # Only the case's file is collected; another test's collection error in it does not stop the session.
     # -s: what the benchmark prints, and pyperf's --verbose lines, reach the worker's own stdout
     code = run_pytest(root, case.split("::")[0], worker, "-s")

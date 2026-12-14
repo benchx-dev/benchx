@@ -19,7 +19,8 @@ test two of whose cases have the same reprs is left out, with a warning.
 Version: the test function's source hash, in `protocol.pytest_benchmark.benchmark_version`,
 so an edited benchmark starts a new series. Precision is the order's (pyperf's): what
 pytest-benchmark's own settings ask for is not applied, and `@pytest.mark.benchmark(...)`'s,
-and pedantic's other than its defaults, are recorded in provenance.
+and pedantic's other than its defaults, are recorded in provenance. The garbage collector is
+off while calls are timed unless the order's `precision.gc` is "enabled", as in the other adapters.
 """
 
 import logging
@@ -186,7 +187,7 @@ sys.modules["benchx_pytest_runtime"] = rt
 spec.loader.exec_module(rt)
 
 facts = {{}}
-status = rt.run_case(runner, {root!r}, {case!r}, {skipped!r}, facts)
+status = rt.run_case(runner, {root!r}, {case!r}, {skipped!r}, facts, keep_gc={keep_gc!r})
 project = {project!r}
 if project:  # after the suite's own imports
     facts["project"] = rt.params_.installed(project)
@@ -203,7 +204,7 @@ def run_case(runnable, case, invocation, env, timeout, native_path, env_names=No
         "pytest",
         RUNTIME,
         DRIVER,
-        {"root": str(runnable["root"])},
+        {"root": str(runnable["root"]), "keep_gc": invocation["gc"] == "enabled"},
         {"benchmark": runnable["cases"][case]},
         runnable=runnable,
         case=case,

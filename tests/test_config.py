@@ -186,7 +186,7 @@ def test_google_benchmark_precision_comes_from_the_same_layers():
     assert (precision["repetitions"], precision["warmup"]) == (3, {"mode": "time", "seconds": 0.1})
 
 
-@pytest.mark.parametrize("harness", [harnesses.PYPERF, harnesses.ASV])
+@pytest.mark.parametrize("harness", [harnesses.PYPERF, harnesses.ASV, harnesses.PYTEST_BENCHMARK])
 def test_the_collector_policy_is_off_unless_the_config_file_says_enabled_and_no_flag_sets_it(harness):
     assert harness.precision({})["gc"] == "disabled"  # stated in every order
     assert harness.precision({}, {"gc": "enabled"})["gc"] == "enabled"
