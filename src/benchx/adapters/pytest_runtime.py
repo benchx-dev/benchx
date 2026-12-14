@@ -17,12 +17,13 @@ around every call, outside the timing. pedantic's `rounds`, `warmup_rounds` and 
 are not applied: precision is the work order's; those given other than pytest-benchmark's
 defaults are recorded (`run_case`'s `facts`). `benchmark.weave` fails the case.
 
-The garbage collector is off while the calls are timed, as in the other adapters, unless the
-order's `precision.gc` is "enabled" (`keep_gc`): pytest-benchmark's own `disable_gc` is not read.
+The calls are timed by `benchx_params.timed_loop`, the loop of the pyperf and asv adapters: the
+garbage collector is off while they run unless the order's `precision.gc` is "enabled"
+(`keep_gc`); pytest-benchmark's own `disable_gc` is not read. What the function last returned
+is what `benchmark(...)` returns.
 """
 
-import contextlib
-import gc
+import functools
 import importlib.util
 import json
 import os
@@ -152,48 +153,33 @@ def list_suite(root, suite) -> dict:
     return {"benchmarks": lister.benchmarks, "other": lister.other, "failed": lister.failed, "exit": code}
 
 
-@contextlib.contextmanager
-def collector(keep_gc):
-    """The garbage collector off while the block runs, unless `keep_gc`; as found after it."""
-    enabled = gc.isenabled()
-    if not keep_gc:
-        gc.disable()
-    try:
-        yield
-    finally:
-        if enabled:
-            gc.enable()
+def _bound(function, args, kwargs):
+    """`function` and `args` as `timed_loop` takes them: positional arguments only, so keyword
+    arguments go through `functools.partial`, and a call without any is a plain call."""
+    return (functools.partial(function, *args, **kwargs), ()) if kwargs else (function, args)
 
 
 class Fixture:
     """The `benchmark` fixture: calling it times the function with pyperf, in this worker."""
 
     def __init__(self, runner, case, node, keep_gc=False):
-        self._runner, self._case, self._value, self.used, self.done = runner, case, None, False, False
+        self._runner, self._case, self.used, self.done = runner, case, False, False
         self._keep_gc = keep_gc
         self.requested = {}  # pedantic's precision, where it differs from pytest-benchmark's defaults
         self.name, self.group, self.extra_info, self.disabled = node.name, None, {}, False
 
     def _time(self, time_func):
-        """Hand `time_func` to pyperf; what the function last returned, which pytest-benchmark returns."""
+        """Hand `time_func` to pyperf; what the function last returned (`time_func.last`), which
+        pytest-benchmark returns."""
         if self.used:
             raise RuntimeError("the benchmark fixture can only be used once per test")
         self.used = True
         self._runner.bench_time_func(self._case, time_func)
         self.done = True  # not before: a skip raised in the function leaves pyperf with nothing timed
-        return self._value
+        return time_func.last
 
     def __call__(self, function, /, *args, **kwargs):
-        def time_func(loops):
-            with collector(self._keep_gc):
-                start = time.perf_counter()
-                for _ in range(loops):
-                    value = function(*args, **kwargs)
-                elapsed = time.perf_counter() - start
-            self._value = value  # outside the timing
-            return elapsed
-
-        return self._time(time_func)
+        return self._time(params_.timed_loop(*_bound(function, args, kwargs), keep_gc=self._keep_gc))
 
     def pedantic(
         self, target, args=(), kwargs=None, setup=None, teardown=None, rounds=1, warmup_rounds=0, iterations=1
@@ -218,13 +204,11 @@ class Fixture:
                 if made and (args or kwargs):  # as pytest-benchmark does
                     raise TypeError("Can't use `args` or `kwargs` if `setup` returns the arguments.")
                 call_args, call_kwargs = made if made else (args, kwargs)
-                with collector(self._keep_gc):  # not around setup and teardown
-                    start = time.perf_counter()
-                    value = target(*call_args, **call_kwargs)
-                    total += time.perf_counter() - start
+                timed = params_.timed_loop(*_bound(target, call_args, call_kwargs), keep_gc=self._keep_gc)
+                total += timed(1)  # not around setup and teardown
                 if teardown is not None:
                     teardown(*call_args, **call_kwargs)
-            self._value = value
+            time_func.last = timed.last
             return time.perf_counter() - started if calibrating else total
 
         return self._time(time_func)

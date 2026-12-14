@@ -9,7 +9,7 @@ A benchmark declares `params` (one list of values per parameter, or a single fla
 and `param_names`. One combination of values is one case, in `itertools.product` order,
 and a value is recorded as the string `stable_repr` gives, as asv does.
 
-It also holds `timed_loop`, the loop both adapters time calls with.
+It also holds `timed_loop`, the loop the adapters time calls with.
 """
 
 import functools
@@ -36,7 +36,9 @@ def stable_repr(obj) -> str:
 
 def timed_loop(func, args=(), timer=time.perf_counter, keep_gc=False):
     """pyperf's `time_func(loops)` for `func(*args)`: one clock reading before and one after a batch of
-    calls, as pyperf's `bench_func` does, with the collector off while they run unless `keep_gc`."""
+    calls, as pyperf's `bench_func` does, with the collector off while they run unless `keep_gc`.
+    What the last call returned is `run.last`, set once the clock has stopped: the loop stores nothing
+    at the other calls, so a very fast function reads no slower for it."""
     if args:
         func = functools.partial(func, *args)
 
@@ -47,18 +49,22 @@ def timed_loop(func, args=(), timer=time.perf_counter, keep_gc=False):
             gc.disable()
         try:
             if loops != 1:
-                calls = range(loops)  # made before the clock starts
+                calls = range(loops - 1)  # made before the clock starts
                 start = local_timer()
                 for _ in calls:
                     local_func()
-                return local_timer() - start
-            start = local_timer()
-            local_func()
-            return local_timer() - start
+                value = local_func()
+            else:
+                start = local_timer()
+                value = local_func()
+            elapsed = local_timer() - start
+            run.last = value
+            return elapsed
         finally:
             if enabled:
                 gc.enable()
 
+    run.last = None  # until a batch has run
     return run
 
 
