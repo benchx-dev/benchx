@@ -348,9 +348,9 @@ a message saying so rather than be worked around.
   (pedantic's `rounds`, `iterations` and `warmup_rounds`, the `--benchmark-*` options,
   `@pytest.mark.benchmark(...)`) is not applied; the marker's settings are recorded in
   `provenance.info.pytest_benchmark.declared`, and pedantic's, where they differ from
-  pytest-benchmark's defaults, in `provenance.info.pytest_benchmark.pedantic`. The garbage
-  collector is off while calls are timed, as for pyperf functions (above), and
-  `adapter.precision.gc` sets it; the marker's `disable_gc` is not read.
+  pytest-benchmark's defaults, in `provenance.info.pytest_benchmark.pedantic`. Calls are
+  timed by the same loop as pyperf functions (above), with the garbage collector off;
+  `adapter.precision.gc` sets it, and the marker's `disable_gc` is not read.
 - **Outcomes.** A skipped test is a `skipped` result and a failing one an `error` with
   pytest's message. A test that skips or xfails after the benchmark was timed keeps
   what was timed, and is `skipped` if it did so before. A module that fails to import is warned

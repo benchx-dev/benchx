@@ -183,6 +183,17 @@ def test_timed_loop_reads_the_clock_once_before_and_once_after_the_calls(loops):
     assert calls == [(1, 2)] * loops  # the arguments are bound once and passed to every call
 
 
+@pytest.mark.parametrize("loops", [1, 5])
+def test_timed_loop_keeps_what_the_last_call_returned(loops):
+    returned = iter(range(1, 100))
+    run = params.timed_loop(lambda: next(returned))
+    assert run.last is None
+    run(loops)
+    assert run.last == loops  # the calls returned 1, 2, ..., loops
+    run(2)
+    assert run.last == loops + 2
+
+
 @pytest.mark.parametrize("before", [True, False])
 def test_timed_loop_switches_the_collector_off_while_it_runs_and_back_as_it_was(restore_gc, before):
     seen = []
