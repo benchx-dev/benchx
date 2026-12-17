@@ -1,31 +1,28 @@
-"""asv-style tables for `bx compare --tables` (TABLES_PLAN.md): one table per side, then the changes.
+"""Render `bx compare --tables` in asv's style, one table per side followed by the changes.
 
-Display only. The per-side numbers are recomputed here from the run's stored results, with the
-projection that made the comparison document, so this module adds nothing to the document. (The
-document gains, in compare.py, an optional `attempts` for each unit and the reason `not-measured`,
-which the change table shows; see comparator.md.) A side's value is the median of its per-round
-medians (the estimator the verdict uses) and its `±` the sd of those medians: benchx's own meaning,
-not asv's.
+The comparison document supplies the verdicts and noise. For display, we apply the same
+projection to the stored results and summarize each side independently. The value is the
+median of the per-round medians and `±` gives their sample standard deviation.
 """
 
 import collections
 import logging
 import math
 import statistics
+from itertools import pairwise
 
 from . import identity
 from .projection import estimate, values
 from .results import store_project
-from .run_profile import WORKLOAD, _c, _run_documents, _unit_order, _workload, profile_projection
+from .run_profile import ROLES, WORKLOAD, _c, _run_documents, _unit_order, _workload, profile_projection
 from .snapshot import DIRTY_WARNINGS
 
 logger = logging.getLogger(__name__)
 
-ROLES = ("baseline", "contender")
 CHANGED = {"regressed": "+", "improved": "-", "changed": "~"}  # as asv continuous marks them
 MARKS = {**CHANGED, "no-change-detected": " ", "equivalent": " ", "indeterminate": "?"}
 SHA = 8  # asv's width
-# asv_runner.util._human_time_units: the unit is the largest one the value does not reach.
+# Time units in seconds, as in asv_runner.util._human_time_units.
 TIME_UNITS = (
     ("ns", 1e-9),
     ("μs", 1e-6),
@@ -43,51 +40,69 @@ TIME_UNITS = (
 
 
 def _float(value: float, significant: int, truncate_small: int | None = None, zeros: bool = False) -> str:
-    """`value` to `significant` digits, as asv's `human_float`: scientific notation outside 1e-5 and 1e9;
-    trailing zeros dropped unless `zeros`, which also pads `3` to `3.00`; with `truncate_small`, the
-    zeros after the point of a number below 1 count as digits, up to that many."""
+    """Format significant digits like asv's `human_float`.
+
+    `zeros` keeps trailing zeros and pads integers. For small values, `truncate_small`
+    limits how many leading decimal places can precede the significant digits.
+    """
     if value == 0:
         return "0"
-    if math.isinf(value) or math.isnan(value):
+    if not math.isfinite(value):
         return str(value)
-    sign, value = ("-", -value) if value < 0 else ("", value)
+
+    sign = ""
+    if value < 0:
+        sign = "-"
+        value = -value
     magnitude = math.floor(math.log10(value)) + 1
     if truncate_small is not None:
         magnitude = max(magnitude, 1 - truncate_small)
+    if magnitude <= -5 or magnitude >= 9:
+        return f"{sign}{value:.{significant}e}"
+
     decimals = significant - magnitude
-    scientific = magnitude <= -5 or magnitude >= 9
-    if scientific:
-        text = f"{value:.{significant}e}"
-    elif value == int(value) or decimals <= 0:
-        text = str(int(round(value, decimals)))
-    else:
-        text = f"{value:.{decimals}f}"
-    if not zeros and "." in text and not scientific:
-        text = text.rstrip("0").removesuffix(".")
-    text = sign + text
-    if zeros and "." not in text and len(text) < significant:
-        text += "." + "0" * (significant - len(text))
-    return text
+    if value == int(value) or decimals <= 0:
+        text = f"{sign}{int(round(value, decimals))}"
+        if zeros and len(text) < significant:
+            text += "." + "0" * (significant - len(text))
+        return text
+
+    text = f"{sign}{value:.{decimals}f}"
+    return text if zeros else text.rstrip("0").removesuffix(".")
+
+
+def _time_unit(scale: float) -> tuple[str, float] | None:
+    """Use the next larger unit as the upper bound. Show zero in seconds."""
+    if scale == 0:
+        return "s", 1
+    for unit, (_, upper_bound) in pairwise(TIME_UNITS):
+        if scale < upper_bound:
+            return unit
+    return None
 
 
 def human(value, spread, unit) -> str:
-    """`4.71±0.08μs`, as asv writes a time (`human_time`): the value to 3 digits with its zeros, the
-    spread to 1. Any other unit is written after the number."""
-    if value is None or value != value:
+    """Show the value to three digits and its optional spread to one, as in `4.71±0.08μs`."""
+    if value is None or value != value:  # NaN
         return "n/a"
-    if unit != "s":  # a dimensionless quantity (unit `1`) has no unit to write
-        shown = _float(value, 3) + (f"±{_float(spread, 1, 2)}" if spread is not None else "")
-        return shown if unit == "1" else f"{shown} {unit}"
-    scale = spread if value == 0 and spread is not None else value
-    units = TIME_UNITS if scale != 0 else (("s", 1), ("m", 60))
-    for (name, size), (_, bigger) in zip(units, units[1:]):
-        if scale < bigger:
-            return (
-                _float(value / size, 3, zeros=True)
-                + (f"±{_float(spread / size, 1, truncate_small=2)}" if spread is not None else "")
-                + name
-            )
-    return "~0"
+
+    is_time = unit == "s"
+    if is_time:
+        scale = spread if value == 0 and spread is not None else value
+        time_unit = _time_unit(scale)
+        if time_unit is None:
+            return "~0"
+        suffix, size = time_unit
+        value = value / size
+        if spread is not None:
+            spread = spread / size
+    else:
+        suffix = "" if unit == "1" else f" {unit}"
+
+    shown = _float(value, 3, zeros=is_time)
+    if spread is not None:
+        shown += f"±{_float(spread, 1, truncate_small=2)}"
+    return shown + suffix
 
 
 def _projection(doc):
@@ -97,172 +112,207 @@ def _projection(doc):
 
 
 def _side(docs) -> dict:
-    """One side of one unit: the median of its per-round medians, their sd, and what went wrong if
-    no round succeeded."""
-    medians = [
-        m
-        for d in docs
-        if d["measurement"]["status"] == "success" and (m := estimate(identity.MEDIAN, values(d))) is not None
-    ]
-    failed = sorted({d["measurement"]["status"] for d in docs if d["measurement"]["status"] != "success"})
+    """Summarize one side of a unit, falling back to its first failure status alphabetically."""
+    medians = []
+    for doc in docs:
+        if doc["measurement"]["status"] != "success":
+            continue
+        median = estimate(identity.MEDIAN, values(doc))
+        if median is not None:
+            medians.append(median)
+
+    if not medians:
+        statuses = (doc["measurement"]["status"] for doc in docs)
+        failure = min((status for status in statuses if status != "success"), default="n/a")
+        return {"value": None, "spread": None, "status": failure}
     return {
-        "value": statistics.median(medians) if medians else None,
+        "value": statistics.median(medians),
         "spread": statistics.stdev(medians) if len(medians) > 1 else None,
-        "status": "ok" if medians else (failed[0] if failed else "n/a"),
+        "status": "ok",
     }
 
 
-def summarize(doc, documents) -> tuple[list[dict], dict]:
-    """The comparison's units, sorted as the document lists them, each with its workload, quantity and
-    the two sides' numbers; and what each side is (commit, project, rounds, dirty)."""
-    projection, params, named = _projection(doc), doc["selector"]["params"], doc["sides"]
-    names = {_c(named["baseline"]): "baseline", _c(named["contender"]): "contender"}
-    grouped, sides = {}, {role: [] for role in ROLES}
-    skipped = 0
-    for d in _run_documents(documents, params["run_key"]):
-        projected = projection.apply(d, store_project(d))
-        role = names.get(_c(projected.axis[0]))
-        if role is None:
-            skipped += 1
-            continue
-        variant = {ptr: v for ptr, v in projected.identity.items() if ptr == WORKLOAD or ptr.startswith(WORKLOAD + "/")}
-        quantity = d["measurement"]["quantity"]
-        unit = grouped.setdefault(
-            (_c(variant), quantity["name"]), {"quantity": quantity, "docs": {r: [] for r in ROLES}}
-        )
-        unit["docs"][role].append(d)
-        sides[role].append(d)
-    if skipped:
-        logger.debug("--tables skipped %d document(s) that fit neither side", skipped)
-    if len(grouped) != len(doc["units"]):  # side tables regroup every attempt: units the comparison dropped show up
-        logger.debug(
-            "the side tables hold %d unit(s), the comparison %d: units dropped for sides-agree, "
-            "equal-attempts or a missing side still appear in the side tables",
-            len(grouped),
-            len(doc["units"]),
-        )
-    units = []
-    for unit in grouped.values():
-        units.append(
-            {
-                "workload": _workload(unit["docs"], projection.axis),
-                "quantity": unit["quantity"],
-                **{role: _side(unit["docs"][role]) for role in ROLES},
-            }
-        )
-    units.sort(key=lambda u: _unit_order(u["workload"], u["quantity"]["name"]))
-    varying = named["varying"].rsplit(".", 1)[-1]  # the label or parameter that names the sides
-    revisions = params["profile"] == "revisions"  # its sides are two commits; the others', two values
+def _side_info(by_role, names, profile) -> dict:
+    """Build the headings for the side tables and the shorter tags for the change table."""
     info = {}
-    for role, docs in sides.items():
+    for role, docs in by_role.items():
         info[role] = {
             "project": store_project(docs[0]) if docs else "",
             "commit": docs[0]["revision"]["key"][:SHA] if docs else "?",
             "rounds": len({d.get("procedure", {}).get("round") for d in docs}),
             "dirty": any(d["provenance"].get(flag) == "dirty" for d in docs for flag, _ in DIRTY_WARNINGS),
         }
-    if revisions and len({(side["commit"], side["dirty"]) for side in info.values()}) == 1:
-        # The same commit on both sides, each with uncommitted changes: the tree id tells them apart.
-        for role, side in info.items():
-            side["commit"] += f" tree {str(named[role])[:SHA]}"
+
+    varying = names["varying"].rsplit(".", 1)[-1]
+    revisions = profile == "revisions"
+    show_tree = revisions and len({(side["commit"], side["dirty"]) for side in info.values()}) == 1
     for role, side in info.items():
-        # Uncommitted changes against HEAD share HEAD's commit, so a side that is not clean says so.
-        side["tag"] = side["commit"] + (" (dirty)" if side["dirty"] else "") if revisions else str(named[role])
-        side["heading"] = (
-            f"{side['project']} commit {side['commit']}" if revisions else f"{side['project']} {varying}={named[role]}"
+        if revisions:
+            # Two dirty trees can share the same commit. Include their tree IDs to distinguish them.
+            if show_tree:
+                side["commit"] += f" tree {str(names[role])[:SHA]}"
+            side["tag"] = side["commit"] + (" (dirty)" if side["dirty"] else "")
+            side["heading"] = f"{side['project']} commit {side['commit']}"
+        else:
+            side["tag"] = str(names[role])
+            side["heading"] = f"{side['project']} {varying}={names[role]}"
+    return info
+
+
+def summarize(doc, documents) -> tuple[list[dict], dict]:
+    """Group all attempts by workload and quantity, including units omitted from the comparison."""
+    projection = _projection(doc)
+    params = doc["selector"]["params"]
+    names = doc["sides"]
+    role_by_name = {_c(names[role]): role for role in ROLES}
+    by_role = {role: [] for role in ROLES}
+    grouped = {}
+    skipped = 0
+    for result in _run_documents(documents, params["run_key"]):
+        projected = projection.apply(result, store_project(result))
+        role = role_by_name.get(_c(projected.axis[0]))
+        if role is None:
+            skipped += 1
+            continue
+        by_role[role].append(result)
+
+        # Match the run profile's grouping, which leaves the varying parameter out of the identity.
+        variant = {ptr: v for ptr, v in projected.identity.items() if ptr == WORKLOAD or ptr.startswith(WORKLOAD + "/")}
+        quantity = result["measurement"]["quantity"]
+        key = _c(variant), quantity["name"]
+        if key not in grouped:
+            grouped[key] = {"quantity": quantity, "docs": {side: [] for side in ROLES}}
+        grouped[key]["docs"][role].append(result)
+
+    if skipped:
+        logger.debug("--tables skipped %d document(s) that fit neither side", skipped)
+    if len(grouped) != len(doc["units"]):
+        logger.debug(
+            "the side tables hold %d unit(s), the comparison %d: units dropped for sides-agree, "
+            "equal-attempts or a missing side still appear in the side tables",
+            len(grouped),
+            len(doc["units"]),
         )
-    return units, info
+
+    units = [
+        {
+            "workload": _workload(group["docs"], projection.axis),
+            "quantity": group["quantity"],
+            **{role: _side(docs) for role, docs in group["docs"].items()},
+        }
+        for group in grouped.values()
+    ]
+    units.sort(key=lambda unit: _unit_order(unit["workload"], unit["quantity"]["name"]))
+    return units, _side_info(by_role, names, params["profile"])
 
 
 def _grid(headers, rows) -> list[str]:
-    """asv's table (`format_text_table`): each column its widest cell plus 2, every cell centered, a
-    space between columns, `=` borders and `-` under the header. Lines are not trimmed."""
+    """Center each cell with a space on either side, retaining trailing spaces as asv does."""
     cells = [[str(cell) for cell in row] for row in (headers, *rows)]
     widths = [max(len(row[j]) for row in cells) + 2 for j in range(len(headers))]
     lines = [" ".join(cell.center(width) for cell, width in zip(row, widths)) for row in cells]
-    rule = lambda char: " ".join(char * width for width in widths)  # noqa: E731
-    return [rule("="), lines[0], rule("-"), *lines[1:], rule("=")]
+
+    def rule(char):
+        return " ".join(char * width for width in widths)
+
+    border = rule("=")
+    return [border, lines[0], rule("-"), *lines[1:], border]
 
 
 def _cell(unit, role) -> str:
     """A side's value, or why it has none."""
     side = unit[role]
-    return (
-        human(side["value"], side["spread"], unit["quantity"].get("unit"))
-        if side["value"] is not None
-        else side["status"]
-    )
+    if side["value"] is None:
+        return side["status"]
+    return human(side["value"], side["spread"], unit["quantity"].get("unit"))
 
 
 def side_tables(units, role, info) -> str:
-    """The tables of one side: a block per benchmark, a row per parameter combination."""
+    """Show one side with a block per benchmark and a row per parameter combination."""
     side = info[role]
-    lines = [f"For {side['heading']}" + (" [dirty tree]" if side["dirty"] else "") + f" ({side['rounds']} rounds):"]
-    benchmarks = {}
+    dirty = " [dirty tree]" if side["dirty"] else ""
+    lines = [f"For {side['heading']}{dirty} ({side['rounds']} rounds):"]
+    benchmarks = collections.defaultdict(list)
     for unit in units:
-        benchmarks.setdefault((unit["workload"]["name"], unit["quantity"]["name"]), []).append(unit)
+        benchmarks[unit["workload"]["name"], unit["quantity"]["name"]].append(unit)
+
     for (name, quantity), group in benchmarks.items():
-        title = name + ("" if quantity == "wall-time" else f" ({quantity})")
-        names = list(dict.fromkeys(p for u in group for p in (u["workload"].get("parameters") or {})))
-        cell = lambda u: _cell(u, role)  # noqa: E731
+        title = name if quantity == "wall-time" else f"{name} ({quantity})"
+        parameters = [unit["workload"].get("parameters") or {} for unit in group]
+        names = list(dict.fromkeys(key for params in parameters for key in params))
         if not names:
-            lines.append(f"{title}  {cell(group[0])}")
+            lines.append(f"{title}  {_cell(group[0], role)}")
             continue
-        bad = [u[role]["status"] for u in group if u[role]["status"] != "ok"]
-        lines.append(f"{title}  {bad[0] if bad else 'ok'}")
-        rows = [[(u["workload"].get("parameters") or {}).get(n, "") for n in names] + [cell(u)] for u in group]
-        lines.extend("  " + line for line in _grid([*names, ""], rows))  # under the title
+
+        statuses = (unit[role]["status"] for unit in group)
+        status = next((s for s in statuses if s != "ok"), "ok")
+        lines.append(f"{title}  {status}")
+        rows = []
+        for unit, params in zip(group, parameters):
+            row = [params.get(key, "") for key in names]
+            rows.append([*row, _cell(unit, role)])
+        lines.extend("  " + line for line in _grid([*names, ""], rows))
     return "\n".join(lines)
 
 
 def _label(workload) -> str:
     """asv's `name(p1, p2)`."""
-    parameters = workload.get("parameters") or {}
-    return workload["name"] + (f"({', '.join(str(v) for v in parameters.values())})" if parameters else "")
+    parameters = workload.get("parameters")
+    if not parameters:
+        return workload["name"]
+    arguments = ", ".join(map(str, parameters.values()))
+    return f"{workload['name']}({arguments})"
 
 
 def _pipe(headers, rows, right=()) -> str:
-    """asv's `tabulate` "github" table: a column is as wide as its widest cell or its header plus 2;
-    text is left-aligned, and the `right` columns (numbers) right-aligned."""
-    widths = [max(len(header) + 2, *(len(row[j]) for row in rows)) for j, header in enumerate(headers)]
-    align = lambda cell, j: cell.rjust(widths[j]) if j in right else cell.ljust(widths[j])  # noqa: E731
-    line = lambda cells: "| " + " | ".join(align(cell, j) for j, cell in enumerate(cells)) + " |"  # noqa: E731
-    return "\n".join(
-        [line(headers), "|" + "|".join("-" * (width + 2) for width in widths) + "|", *(line(row) for row in rows)]
-    )
+    """Format a GitHub-style table with at least two extra spaces per header."""
+    widths = []
+    for column, header in enumerate(headers):
+        lengths = (len(row[column]) for row in rows)
+        widths.append(max(len(header) + 2, *lengths))
+
+    def line(cells):
+        aligned = []
+        for column, cell in enumerate(cells):
+            width = widths[column]
+            aligned.append(cell.rjust(width) if column in right else cell.ljust(width))
+        return "| " + " | ".join(aligned) + " |"
+
+    separator = "|" + "|".join("-" * (width + 2) for width in widths) + "|"
+    return "\n".join([line(headers), separator, *map(line, rows)])
 
 
 def _verdict(unit) -> str:
-    """The comparator's verdict in the words of its summary, with the reason when there is no verdict."""
-    if unit.get("reason") == "benchmark-changed":  # as asv words it
-        return "not comparable (benchmark-changed)"
-    return unit["verdict"].replace("-", " ") + (f" ({unit['reason']})" if unit.get("reason") else "")
+    """Use the summary's wording and include the reason when available."""
+    reason = unit.get("reason")
+    verdict = "not comparable" if reason == "benchmark-changed" else unit["verdict"].replace("-", " ")
+    return f"{verdict} ({reason})" if reason else verdict
 
 
 def change_table(doc, units, info, *, all_rows=False) -> str:
-    """asv's comparison table, and the verdict. As `asv continuous` does, only the rows that
-    changed, unless `all_rows`."""
+    """Show changed and non-comparable rows by default, or every verdict with `all_rows`."""
     by_workload = {(_c(u["workload"]), u["quantity"]["name"]): u for u in units}
-    rows, hidden = [], collections.Counter()
-    for verdict_unit in doc["units"]:
-        mark = "x" if verdict_unit.get("reason") == "benchmark-changed" else MARKS[verdict_unit["verdict"]]
-        if mark not in (*CHANGED.values(), "x") and not all_rows:  # asv lists "not comparable" by default
-            hidden[verdict_unit["verdict"]] += 1
-            continue
-        unit = by_workload[(_c(verdict_unit["workload"]), verdict_unit["quantity"])]
-        before, after = unit["baseline"], unit["contender"]
-        ratio = f"{after['value'] / before['value']:.2f}" if before["value"] and after["value"] is not None else "n/a"
-        noise = f"{verdict_unit['details']['noise']:.2%}" if "noise" in verdict_unit["details"] else "n/a"
-        rows.append(
-            [
-                mark,
-                *(_cell(unit, role) for role in ROLES),
-                ratio,
-                noise,
-                _verdict(verdict_unit),
-                _label(unit["workload"]),
-            ]
-        )
+    rows = []
+    hidden = collections.Counter()
+    for comparison in doc["units"]:
+        if comparison.get("reason") == "benchmark-changed":
+            mark = "x"
+        else:
+            verdict = comparison["verdict"]
+            mark = MARKS[verdict]
+            if not all_rows and verdict not in CHANGED:
+                hidden[verdict] += 1
+                continue
+
+        unit = by_workload[_c(comparison["workload"]), comparison["quantity"]]
+        before = unit["baseline"]["value"]
+        after = unit["contender"]["value"]
+        ratio = f"{after / before:.2f}" if before and after is not None else "n/a"
+        details = comparison["details"]
+        noise = f"{details['noise']:.2%}" if "noise" in details else "n/a"
+        cells = [_cell(unit, role) for role in ROLES]
+        rows.append([mark, *cells, ratio, noise, _verdict(comparison), _label(unit["workload"])])
+
     logger.info(
         "--tables: %d row(s) shown; hidden by verdict: %s",
         len(rows),
@@ -279,7 +329,9 @@ def change_table(doc, units, info, *, all_rows=False) -> str:
         "Verdict",
         "Benchmark (Parameter)",
     ]
-    return _pipe(headers, rows, right={j for j in (3, 4) if all(row[j] != "n/a" for row in rows)})
+    # Right-align Ratio and Noise only when the entire column is numeric.
+    right = {j for j in (3, 4) if all(row[j] != "n/a" for row in rows)}
+    return _pipe(headers, rows, right=right)
 
 
 def render(doc, documents, *, all_rows=False) -> str:
@@ -287,6 +339,6 @@ def render(doc, documents, *, all_rows=False) -> str:
     if not doc.get("units") or "contender" not in doc.get("sides", {}):
         return ""
     units, info = summarize(doc, documents)
-    return "\n" + "\n\n".join(
-        [*(side_tables(units, role, info) for role in ROLES), change_table(doc, units, info, all_rows=all_rows)]
-    )
+    blocks = [side_tables(units, role, info) for role in ROLES]
+    blocks.append(change_table(doc, units, info, all_rows=all_rows))
+    return "\n" + "\n\n".join(blocks)
