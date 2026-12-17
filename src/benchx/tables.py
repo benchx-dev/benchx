@@ -6,12 +6,14 @@ median of the per-round medians and `±` gives their sample standard deviation.
 """
 
 import collections
+import json
 import logging
 import math
 import statistics
-from itertools import pairwise
+from itertools import chain, pairwise
 
 from . import identity
+from .evidence import result_ref
 from .projection import estimate, values
 from .results import store_project
 from .run_profile import ROLES, WORKLOAD, _c, _run_documents, _unit_order, _workload, profile_projection
@@ -159,6 +161,47 @@ def _side_info(by_role, names, profile) -> dict:
     return info
 
 
+def _result_keys(refs) -> frozenset[tuple[str, str]]:
+    """Identify a unit by its attempts. The comparison's workload omits the dataset."""
+    return frozenset((ref["producer"], ref["ingest_key"]) for ref in refs)
+
+
+def _dataset_value(value) -> str:
+    """Keep simple values bare. Quote field separators and escape pipes and line breaks."""
+    if isinstance(value, str) and value.isprintable() and not any(char in value for char in ',"|[]'):
+        return value
+    return json.dumps(value, sort_keys=True, separators=(",", ":")).replace("|", r"\u007c")
+
+
+def _dataset_labels(datasets) -> dict:
+    """Add details only to names that still collide, leaving the full checksum for last."""
+    labels = {key: _dataset_value(data["name"]) for key, data in datasets.items() if data}
+    for field in ("version", "parameters", "sha256"):
+        counts = collections.Counter(labels.values())
+        for key, label in labels.items():
+            if counts[label] > 1 and field in datasets[key]:
+                labels[key] = f"{label}, {field}={_dataset_value(datasets[key][field])}"
+    return labels
+
+
+def _distinguish_datasets(units) -> None:
+    """Split a benchmark into dataset blocks if the same parameters occur on different datasets."""
+    benchmarks = collections.defaultdict(list)
+    for unit in units:
+        benchmarks[unit["workload"]["name"], unit["quantity"]["name"]].append(unit)
+
+    for group in benchmarks.values():
+        datasets = {_c(unit["dataset"]): unit["dataset"] for unit in group}
+        if len(datasets) == 1 or len({_c(unit["workload"]) for unit in group}) == len(group):
+            continue
+        labels = _dataset_labels(datasets)
+        for unit in group:
+            if unit["dataset"] is not None:
+                key = _c(unit["dataset"])
+                unit["dataset_key"] = key
+                unit["dataset_label"] = f" [dataset={labels[key]}]"
+
+
 def summarize(doc, documents) -> tuple[list[dict], dict]:
     """Group all attempts by workload and quantity, including units omitted from the comparison."""
     projection = _projection(doc)
@@ -181,7 +224,11 @@ def summarize(doc, documents) -> tuple[list[dict], dict]:
         quantity = result["measurement"]["quantity"]
         key = _c(variant), quantity["name"]
         if key not in grouped:
-            grouped[key] = {"quantity": quantity, "docs": {side: [] for side in ROLES}}
+            grouped[key] = {
+                "quantity": quantity,
+                "dataset": result["coordinates"]["workload"].get("dataset"),
+                "docs": {side: [] for side in ROLES},
+            }
         grouped[key]["docs"][role].append(result)
 
     if skipped:
@@ -198,11 +245,14 @@ def summarize(doc, documents) -> tuple[list[dict], dict]:
         {
             "workload": _workload(group["docs"], projection.axis),
             "quantity": group["quantity"],
+            "dataset": group["dataset"],
+            "results": [result_ref(d) for docs in group["docs"].values() for d in docs],
             **{role: _side(docs) for role, docs in group["docs"].items()},
         }
         for group in grouped.values()
     ]
     units.sort(key=lambda unit: _unit_order(unit["workload"], unit["quantity"]["name"]))
+    _distinguish_datasets(units)
     return units, _side_info(by_role, names, params["profile"])
 
 
@@ -234,10 +284,11 @@ def side_tables(units, role, info) -> str:
     lines = [f"For {side['heading']}{dirty} ({side['rounds']} rounds):"]
     benchmarks = collections.defaultdict(list)
     for unit in units:
-        benchmarks[unit["workload"]["name"], unit["quantity"]["name"]].append(unit)
+        benchmarks[unit["workload"]["name"], unit["quantity"]["name"], unit.get("dataset_key")].append(unit)
 
-    for (name, quantity), group in benchmarks.items():
+    for (name, quantity, _), group in benchmarks.items():
         title = name if quantity == "wall-time" else f"{name} ({quantity})"
+        title += group[0].get("dataset_label", "")
         parameters = [unit["workload"].get("parameters") or {} for unit in group]
         names = list(dict.fromkeys(key for params in parameters for key in params))
         if not names:
@@ -291,7 +342,7 @@ def _verdict(unit) -> str:
 
 def change_table(doc, units, info, *, all_rows=False) -> str:
     """Show changed and non-comparable rows by default, or every verdict with `all_rows`."""
-    by_workload = {(_c(u["workload"]), u["quantity"]["name"]): u for u in units}
+    by_results = {_result_keys(unit["results"]): unit for unit in units}
     rows = []
     hidden = collections.Counter()
     for comparison in doc["units"]:
@@ -304,14 +355,17 @@ def change_table(doc, units, info, *, all_rows=False) -> str:
                 hidden[verdict] += 1
                 continue
 
-        unit = by_workload[_c(comparison["workload"]), comparison["quantity"]]
+        # A failed or edited benchmark can have all its attempts in excluded and no series.
+        excluded = (item["result"] for item in comparison["excluded"])
+        unit = by_results[_result_keys(chain(comparison["used"], excluded))]
         before = unit["baseline"]["value"]
         after = unit["contender"]["value"]
         ratio = f"{after / before:.2f}" if before and after is not None else "n/a"
         details = comparison["details"]
         noise = f"{details['noise']:.2%}" if "noise" in details else "n/a"
         cells = [_cell(unit, role) for role in ROLES]
-        rows.append([mark, *cells, ratio, noise, _verdict(comparison), _label(unit["workload"])])
+        label = _label(unit["workload"]) + unit.get("dataset_label", "")
+        rows.append([mark, *cells, ratio, noise, _verdict(comparison), label])
 
     logger.info(
         "--tables: %d row(s) shown; hidden by verdict: %s",
