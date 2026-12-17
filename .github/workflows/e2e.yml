@@ -47,6 +47,7 @@ jobs:
       NUMPY: ${{ github.workspace }}/numpy
       EXAMPLE: ${{ github.workspace }}/benchx_examples/examples/numpy-spin
       BENCH_CPUS: "0,1"
+      PYTHON_VERSION: "3.13"
       CCACHE_DIR: ${{ github.workspace }}/.ccache
       CCACHE_MAXSIZE: 500M
     steps:
@@ -90,14 +91,12 @@ jobs:
           enable-cache: true
           cache-dependency-glob: benchx/uv.lock
 
-      # The scripts run plain `python`, `bx` and `spin`, and hard-code
-      # lib/python3.12/site-packages, so this is Python 3.12 on the PATH. benchx brings
-      # pyperf, which the benchmarks need.
-      - name: Install benchx on Python 3.12
+      # NumPy main requires Python 3.13 or newer. The scripts use python, bx and spin from PATH.
+      - name: Install benchx on Python ${{ env.PYTHON_VERSION }}
         working-directory: benchx
         run: |
-          uv python install 3.12
-          uv sync --extra parquet --python 3.12
+          uv python install "$PYTHON_VERSION"
+          uv sync --extra parquet --python "$PYTHON_VERSION"
           echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
 
       - name: Install NumPy's build tools
