@@ -27,7 +27,7 @@ from . import adapters, config, harnesses, log, orders, runner, snapshot
 from . import compare as compare_mod
 from . import target as target_mod
 from .adapters import benchx_params
-from .adapters.base import Unsupported
+from .adapters.base import Unsupported, parametrized_workload
 from .errors import SessionError
 from .identity import normalize_remote
 
@@ -792,6 +792,8 @@ def compare_variants(
         raise SessionError(
             f"variants needs a parameter the benchmark declares, and {harness.name} benchmarks have none"
         )
+    if module.workload is not parametrized_workload:  # `_split_cases` reads asv-style `params`
+        raise SessionError(f"--profile variants does not support {harness.name} benchmarks yet")
     side = _side(
         target, suite, "prepare" if build else "describe", harness, environment_variables, provider, timeout=order_s
     )
@@ -824,7 +826,7 @@ def compare_variants(
 
     run_key = run_key or orders.default_run_key("compare")
     out = Path(out) if out else run_directory(results_dir, run_key)
-    filters = {value: harnesses.exact_filter(by_value[value], arguments=True) for value in values}
+    filters = {value: harnesses.exact_filter(by_value[value], harness.ARGUMENTS) for value in values}
     logger.info("run key %s, output %s, %d round(s)", run_key, out, rounds)
     logger.info(
         "varying %s: baseline %s, contender %s; %s",

@@ -57,7 +57,8 @@ Optional hooks (the runner calls them when present)
                               in `workload.parameters`. An adapter whose
                               benchmarks take asv-style `params` uses
                               `parametrized_workload` (see there for what its
-                              `runnable` holds).
+                              `runnable` holds; `bx compare --profile variants`
+                              splits cases by it).
     case_protocol(applied, run, case) -> the protocol this case ran under, for a
                               harness whose benchmarks declare their own precision
                               (ASV's number, repeat, warmup_time). Without it every
@@ -73,6 +74,7 @@ import logging
 import math
 import os
 import re
+import shutil
 import signal
 import subprocess
 import textwrap
@@ -186,6 +188,24 @@ def last_json(out: subprocess.CompletedProcess, what: str):
         ) from None
 
 
+def read_json(path: Path):
+    """The JSON in `path`, None when it is absent or unreadable (a worker that never wrote it)."""
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError) as e:
+        if path.exists():  # an absent file is how a skipped case or a missing probe looks: not worth a line
+            logger.debug("%s exists but cannot be read: %s", path, e)
+        return None
+
+
+def copy_runtime(runtime: Path, directory) -> Path:
+    """A standalone runtime (asv's, pytest's) and the `benchx_params.py` it loads from its own
+    directory, copied into `directory`: the runtime's path there. A copy, so the script's directory
+    on sys.path holds nothing else (adapters/ has a pyperf.py)."""
+    shutil.copyfile(runtime.with_name("benchx_params.py"), Path(directory, "benchx_params.py"))
+    return Path(shutil.copyfile(runtime, Path(directory, runtime.name)))
+
+
 # How long a benchmark's manager gets to tidy up after Ctrl-C before its group is killed. pyperf, given Ctrl-C on its
 # own, had stopped its worker and exited within a second.
 STOP_GRACE_S = 1.0
@@ -267,6 +287,25 @@ def note_case(adapter_logger, args, *, cwd, timeout) -> None:
     """The command a `run_case` is about to start, as the log shows it, with the directory it
     runs in (a relative path in the arguments only means something from there) and its limit."""
     adapter_logger.debug("run_case: %s (in %s, limit %g s)", log.command(args), cwd or Path.cwd(), timeout)
+
+
+def run_case_process(adapter_logger, args, *, env, cwd, timeout) -> tuple[str, str, int | None]:
+    """A `run_case`'s process: (stdout, stderr, exit status), the status None when it ran past `timeout`.
+    It leads a process group of its own, so a timeout takes what it started (pyperf's workers) down with
+    it, and Ctrl-C, which the terminal sent to `bx` and not to that group, is passed on (`stop_group`)."""
+    note_case(adapter_logger, args, cwd=cwd, timeout=timeout)
+    proc = subprocess.Popen(
+        args, env=env, cwd=cwd, text=True, start_new_session=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+    )
+    try:
+        stdout, stderr = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        stdout, stderr = kill_group(proc)
+        return stdout or "", stderr or "", None
+    except KeyboardInterrupt:
+        stop_group(proc)
+        raise
+    return stdout or "", stderr or "", proc.returncode
 
 
 def note_case_ended(adapter_logger, status, timeout, native_path, *, parsed, skipped=False) -> None:
