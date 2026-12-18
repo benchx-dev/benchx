@@ -55,12 +55,14 @@ bx bench MODULE.py [FUNCTION …] [--tree DIR] [...]
                                          # shorthand: Python functions under pyperf → results → store → table
 bx bench PATH --adapter asv [CASE …] [--filter REGEX] [--tree DIR] [...]
                                           # shorthand: an asv benchmark suite, timed by pyperf
+bx bench PATH --adapter pytest-benchmark [NODEID …] [--filter REGEX] [--tree DIR] [...]
+                                          # shorthand: pytest-benchmark tests, timed by pyperf
 
 # Comparisons:
 
 # measure mode: run both sides, then compare
 bx compare BASELINE CONTENDER --profile revisions|environments
-           [--adapter pyperf|asv|google-benchmark]              # default adapter.name, else pyperf
+           [--adapter pyperf|asv|pytest-benchmark|google-benchmark]  # default adapter.name, else pyperf
            --suite NAME [--filter REGEX] [--quantity wall-time]
            [--rounds 6] [-e NAME=VALUE ...] [--repetitions N] [--min-time S]
            [--project P] [--label NAME=BASE,CONTENDER]
@@ -194,7 +196,8 @@ the cases it is found in (pyperf and asv, e.g. `--exclude parquet`). A flag the 
 not take is refused. `-e` sets environment variables for the workers and lands in the
 workload's parameters. Precision resolves as flags, then `adapter.precision` in
 `benchx.conf.json` (`bx config init` writes a template), then the harness's defaults, and the
-resolved values are written into the order. `--quantity` takes a comma-separated list,
+resolved values are written into the order. One precision setting has no flag:
+`adapter.precision.gc` (below). `--quantity` takes a comma-separated list,
 and one run collects them all. The workers run the `python` first on `PATH`, which must have
 pyperf (benchx brings it, so any environment benchx is installed in has it).
 
@@ -211,6 +214,12 @@ or during the run, is listed as not comparable (reason `benchmark-changed`) and 
 functions are compared. That suits a function that exercises code elsewhere in the tree.
 When the function body is what changes, declare a `version` (`bench_a.version = "1"`). A
 function without readable source has no version.
+
+A function is timed as an asv benchmark is, by one loop (`benchx_params.timed_loop`): pyperf
+decides the processes, warmups and loops, and the loop reads the clock before and after a batch
+of calls. The garbage collector is off while they run, as asv and `timeit` time;
+`adapter.precision.gc` in `benchx.conf.json` (`"disabled"`, the default, or `"enabled"`)
+sets it, and `protocol.gc` records it.
 
 `bx bench MODULE.py [FUNCTION …]` is the shorthand for the quickest case, timing a few
 functions: the module's git checkout is the target, its path the suite, and the
@@ -288,7 +297,8 @@ timer. For a fast benchmark that timing is mostly timer overhead, and the result
 is flagged `setup-per-call-unbatched`. A benchmark whose calls leave the set-up
 state intact can declare `setup_scope = "sample"` (on the function, class or
 module, as proposed in asv#1613): setup then runs once per value and pyperf
-calibrates loops as usual. The flags are pyperf's
+calibrates loops as usual. The collector is off while calls are timed, as for pyperf
+functions (above). The flags are pyperf's
 (asv's rounds are `--processes`, repeat `--values`, number `--loops`, sample_time
 `--min-time`, and `--warmups`); what they leave out comes from each benchmark's own
 `repeat`, `number`, `sample_time`, `warmup_time` and `timeout`, then asv's defaults
@@ -299,6 +309,55 @@ every result is pyperf. Results also record the installed project's version
 (`protocol.asv.benchmark_version`), so editing a benchmark starts a new series. An asv
 suite outside the subject's checkout is refused (an asv suite is a directory, and a suite
 outside the checkout is identified by one file): put it inside the checkout.
+
+`bx bench PATH --adapter pytest-benchmark` runs tests written for
+[pytest-benchmark](https://pytest-benchmark.readthedocs.io) unchanged, in the same way:
+pytest collects and sets them up, and pyperf times them; pytest-benchmark itself is not
+used. PATH is a test file or a directory of tests, and the target is its git checkout
+(`bx bench . --adapter pytest-benchmark --suite benchmarks` is the same order), else the
+directory holding PATH; `--tree` overrides it. The benchmarks run in the `python` first on
+`PATH`, which must import pytest, pyperf and the project you are measuring.
+
+What follows is the whole of what is supported; anything else is not, and should fail with
+a message saying so rather than be worked around.
+
+- **Cases.** A case is a collected test that requests the `benchmark` fixture, named by its
+  node id (`benchmarks/test_sort.py::test_sorted[10]`). `--filter` is a regex searched in
+  the node id; a CASE is an exact node id, or one without its `[…]` for every
+  parametrization (a class's or file's node id selects its every test). PATH may be a node id too, as for pytest
+  (`bx bench benchmarks/test_sort.py::test_sorted --adapter pytest-benchmark`).
+  A parametrized test's parameters are in `workload.parameters` as `repr()` strings. A test
+  two of whose parametrizations have the same `repr()` (numpy arrays, objects without a
+  `__repr__`) is left out with a warning: parametrize by values whose reprs differ, such as a size.
+- **What pytest reads.** The tests, their `conftest.py` files (inside the target), fixtures,
+  `parametrize`, marks, skips and xfails. **Not** the project's pytest configuration
+  (`pytest.ini`, `pyproject.toml`'s `[tool.pytest…]`, `tox.ini`, `setup.cfg`) nor
+  `PYTEST_ADDOPTS`: their `addopts` and settings are not applied. Nor are
+  pytest-benchmark's, pytest-codspeed's, pytest-xdist's or pytest-cov's plugins loaded, nor
+  pytest's cache: a `conftest.py` that implements their hooks, or requests their fixtures
+  (`worker_id`, `cov`, `cache`), fails.
+- **Running.** Each pyperf worker is one pytest session that runs the case's test alone, from
+  the target. A case's `--case-timeout` covers all its workers' sessions (default 600 s).
+  Fixtures are set up once per worker, and what is timed is the function passed to
+  `benchmark(fn, *args, **kwargs)` or `benchmark.pedantic(fn, args, kwargs, setup=…, teardown=…)`,
+  whose `setup` and `teardown` run untimed around every call (pyperf's calibration of `loops`
+  counts them, so a slow `setup` does not run for ever). Of the fixture's attributes, `name`,
+  `group`, `extra_info` and `disabled` (False) exist (and are not recorded); the others, such
+  as `stats`, fail the case, as `benchmark.weave` does.
+- **Precision** is pyperf's flags, config file and defaults. pytest-benchmark's own
+  (pedantic's `rounds`, `iterations` and `warmup_rounds`, the `--benchmark-*` options,
+  `@pytest.mark.benchmark(...)`) is not applied; the marker's settings are recorded in
+  `provenance.info.pytest_benchmark.declared`, and pedantic's, where they differ from
+  pytest-benchmark's defaults, in `provenance.info.pytest_benchmark.pedantic`. Calls are
+  timed by the same loop as pyperf functions (above), with the garbage collector off;
+  `adapter.precision.gc` sets it, and the marker's `disable_gc` is not read.
+- **Outcomes.** A skipped test is a `skipped` result and a failing one an `error` with
+  pytest's message. A test that skips or xfails after the benchmark was timed keeps
+  what was timed, and is `skipped` if it did so before. A module that fails to import is warned
+  about and left out. `bx compare --profile variants` is not supported.
+- **Versions.** As for asv, the hash of the test function's source is recorded
+  (`protocol.pytest_benchmark.benchmark_version`), so editing a test starts a new series.
+  Its decorators are left out: changing its marks, such as a `parametrize` list, does not.
 
 ## What it does
 

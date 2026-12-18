@@ -233,7 +233,7 @@ def test_each_combination_of_a_function_with_params_is_a_unit(tmp, param_worktre
         store=Store(tmp / "s.parquet"),
         adapter="pyperf",
         flags={"processes": 2, "values": 2, "loops": 50, "warmups": 0},
-        filter=harnesses.exact_filter(["bench_s"], arguments=True),
+        filter=harnesses.exact_filter(["bench_s"], harnesses.PARENTHESIZED),
         out=tmp / "out",
         run_key="params",
     )
@@ -543,7 +543,7 @@ def test_variants_run_one_order_per_value_and_round_with_that_values_cases_only(
     assert [o.name for o in orders] == [f"order-{slot:04d}.json" for slot in range(4)]
     for path, value in zip(orders, ("baseline", "variant", "variant", "baseline")):
         assert json.loads(path.read_text())["suites"][0]["filter"] == harnesses.exact_filter(
-            [f"bench_truncate('{value}', 10)", f"bench_truncate('{value}', 100)"], arguments=True
+            [f"bench_truncate('{value}', 10)", f"bench_truncate('{value}', 100)"], harnesses.PARENTHESIZED
         )
     # The results, by slot: baseline, variant, then variant, baseline (#126); both sizes in each.
     by_slot = {}
@@ -742,7 +742,7 @@ def test_variants_asv_cases_are_split_by_value_under_their_module_qualified_name
         "'variant'": ["trunc.time_truncate('variant')"],
     }
     for value, names in by_value.items():  # each side's filter selects exactly that side's cases
-        selected = asv.list_cases(runnable, harnesses.exact_filter(names, arguments=True), env)
+        selected = asv.list_cases(runnable, harnesses.exact_filter(names, harnesses.PARENTHESIZED), env)
         assert [asv.workload(case, runnable) for case in selected] == [("trunc.time_truncate", {"role": value})]
 
 

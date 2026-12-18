@@ -122,13 +122,15 @@ def test_one_pythonpath_measures_one_build_on_both_sides(tmp, toy, monkeypatch):
     exported `PYTHONPATH` names one build, both sides import it, and the 100-fold
     difference between the builds goes unnoticed. The verdict is not asserted: with
     the same code on both sides it follows the noise of three paired rounds (one run
-    in eight said "improved", by under 4%), but the effect stays near zero."""
+    in eight said "improved", by under 4%), and on a busy macOS runner one round can be
+    twice as slow as its pair, so the effect is bounded at a tenfold ratio: an order of
+    magnitude short of the 100-fold one that would be there if each side got its build."""
     pytest.importorskip("pyperf")
     monkeypatch.setenv("PYTHONPATH", str(toy["sides"]["base"]["package"]))
     doc = compare(tmp, toy, monkeypatch, reported="build")
     unit = doc["units"][0]
     assert unit["details"]["rounds"] == 3
-    assert abs(unit["effect"]["value"]) < 1  # a real 100-fold difference is an effect of about 100
+    assert abs(unit["effect"]["value"]) < 9  # a real 100-fold difference is an effect of about +99
 
 
 def test_the_package_directory_as_target_imports_each_build(tmp, toy, monkeypatch):
