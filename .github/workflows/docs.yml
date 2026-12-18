@@ -46,11 +46,15 @@ jobs:
     strategy:
       fail-fast: false
       # `requires`: what the example needs beyond benchx and pyperf, for `uv pip install`.
+      # arrow-demo and archery-local build a C++ suite with CMake: the runner has cmake and a C++
+      # compiler, and CMake fetches Google Benchmark.
       matrix:
         include:
           - example: pyperf-suite
           - example: matmul-params
             requires: numpy torch --index-url https://download.pytorch.org/whl/cpu
+          - example: arrow-demo
+          - example: archery-local
     env:
       EXAMPLE: ${{ matrix.example }}
     steps:
