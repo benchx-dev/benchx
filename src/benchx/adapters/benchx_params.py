@@ -8,13 +8,18 @@ on `sys.path`, where a benchmark's own `import params` must not find it.
 A benchmark declares `params` (one list of values per parameter, or a single flat list)
 and `param_names`. One combination of values is one case, in `itertools.product` order,
 and a value is recorded as the string `stable_repr` gives, as asv does.
+
+It also holds `timed_loop`, the loop both adapters time calls with.
 """
 
+import functools
+import gc
 import hashlib
 import inspect
 import itertools
 import re
 import textwrap
+import time
 from collections import Counter
 
 
@@ -27,6 +32,34 @@ def stable_repr(obj) -> str:
         if default and default[2] == match[2]:
             text = match[1] + match[3]
     return text
+
+
+def timed_loop(func, args=(), timer=time.perf_counter, keep_gc=False):
+    """pyperf's `time_func(loops)` for `func(*args)`: one clock reading before and one after a batch of
+    calls, as pyperf's `bench_func` does, with the collector off while they run unless `keep_gc`."""
+    if args:
+        func = functools.partial(func, *args)
+
+    def run(loops):
+        local_func, local_timer = func, timer  # fast locals, as in pyperf's loop
+        enabled = gc.isenabled()
+        if not keep_gc:
+            gc.disable()
+        try:
+            if loops != 1:
+                calls = range(loops)  # made before the clock starts
+                start = local_timer()
+                for _ in calls:
+                    local_func()
+                return local_timer() - start
+            start = local_timer()
+            local_func()
+            return local_timer() - start
+        finally:
+            if enabled:
+                gc.enable()
+
+    return run
 
 
 def source_version(func):

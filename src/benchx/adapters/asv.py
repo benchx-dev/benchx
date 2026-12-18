@@ -26,6 +26,9 @@ means no warmup, any other a single warmup value; `timeout` is pyperf's
 per-worker `--timeout`, rounded up to whole seconds (asv's default 60 s). Each
 result reports its own case's protocol (`case_protocol`).
 
+Garbage collector: off while calls are timed unless the order's `precision.gc` is
+"enabled" (`adapter.precision.gc` in `benchx.conf.json`; no flag sets it).
+
 Setup scope: a benchmark with setup hooks (its own `setup`, or a module-level
 one) declares how often they run with `setup_scope`, looked up like the other
 attributes (function, class, module). "call", the default, is asv_runner's
@@ -91,6 +94,7 @@ DEFAULT_ROUNDS = 2
 DEFAULT_VALUES = 5  # asv's adaptive repeat takes at most 5 samples per round when rounds > 1
 DEFAULT_SAMPLE_TIME = 0.01
 DEFAULT_TIMEOUT = 60.0
+DEFAULT_GC = pyperf.DEFAULTS["gc"]
 SETUP_SCOPES = ("call", "sample")
 UNBATCHED = "setup-per-call-unbatched"
 # pyperf exits with this when a worker overruns --timeout.
@@ -98,8 +102,9 @@ PYPERF_TIMEOUT_EXIT = 124
 
 
 def default_precision() -> dict:
-    """Only the process level: values, calibration and warmup are left to each benchmark."""
-    return {"repetitions": {"mode": "fixed", "levels": [{"unit": "process", "n": DEFAULT_ROUNDS}]}}
+    """Only the process level and the collector policy: values, calibration and warmup are left to each
+    benchmark."""
+    return {"repetitions": {"mode": "fixed", "levels": [{"unit": "process", "n": DEFAULT_ROUNDS}]}, "gc": DEFAULT_GC}
 
 
 def protocol(precision: dict) -> tuple[dict, dict]:
@@ -128,6 +133,7 @@ def protocol(precision: dict) -> tuple[dict, dict]:
         "loops": None,
         "min_time": None,
         "warmups": None,
+        "gc": precision.get("gc", DEFAULT_GC),
     }
     calibration = precision.get("calibration")
     if calibration:
@@ -149,7 +155,7 @@ def protocol(precision: dict) -> tuple[dict, dict]:
     applied = {
         "repetitions": {"mode": "fixed", "levels": levels},
         "timer": "perf_counter",
-        "gc": "disabled",
+        "gc": invocation["gc"],
         "environment": "inherit-all",
     }
     if calibration:
@@ -463,7 +469,7 @@ project = {project!r}
 if project:
     Path({facts!r}).write_text(json.dumps({{"project": rt.params_.installed(project)}}))
 try:
-    runner.bench_time_func({case!r}, bench.time_func())
+    runner.bench_time_func({case!r}, bench.time_func(keep_gc={keep_gc!r}))
 finally:
     bench.teardown()
 """
@@ -510,6 +516,7 @@ def run_case(runnable, case, invocation, env, timeout, native_path, env_names=No
                 index=index,
                 case=case,
                 has_cache=bool(info["setup_cache_key"]),
+                keep_gc=invocation["gc"] == "enabled",
                 skipped=str(skipped),
                 facts=str(facts),
                 project=runnable["project"] or "",
