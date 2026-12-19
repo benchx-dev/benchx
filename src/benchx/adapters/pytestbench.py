@@ -47,7 +47,7 @@ NAME = "pytest-benchmark"
 CONTEXT_KEY = "pytest_benchmark"
 WORKLOAD_PARAMETERS = False
 SUITE_IS_SOURCE = True
-PRODUCER = {"name": "benchx/pytest-benchmark-adapter", "version": "0.1.0", "mapping_version": "pytest-on-pyperf/v1"}
+PRODUCER = {"name": "benchx/pytest-benchmark-adapter", "version": "0.2.0", "mapping_version": "pytest-on-pyperf/v2"}
 QUANTITIES = pyperf.QUANTITIES
 ENV_ALLOWLIST = pyperf.ENV_ALLOWLIST
 
@@ -221,7 +221,10 @@ def run_case(runnable, case, invocation, env, timeout, native_path, env_names=No
 def case_protocol(applied: dict, run: dict, case: str) -> dict:
     """The order's protocol, and the test function's version when there is one."""
     version = run["native"]["benchx_pytest"]["benchmark"].get("version")
-    return {**applied, "pytest_benchmark": {"benchmark_version": version}} if version else applied
+    protocol = {**applied, **pyperf.case_timing(run, case).protocol}
+    if version:
+        protocol["pytest_benchmark"] = {"benchmark_version": version}
+    return protocol
 
 
 def translate(case: str, quantities: list[str], run: dict, attempted_: int) -> list[dict]:
@@ -233,7 +236,7 @@ def translate(case: str, quantities: list[str], run: dict, attempted_: int) -> l
     said = [line.removeprefix(MESSAGE) for line in run["stderr"].splitlines() if line.startswith(MESSAGE)]
     if said:
         for output in outputs:
-            if output["measurement"]["status"] == "error":
+            if output["measurement"].get("reason") == "harness.error":
                 output["info"]["message"] = said[-1]
     return outputs
 

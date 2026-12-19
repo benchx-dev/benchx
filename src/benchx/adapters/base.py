@@ -28,7 +28,9 @@ Driving half (harness-adapter.md §5)
                               never raises for harness failures, which become results.
                               The record may carry `artifacts`, a list of
                               (kind, media_type, path) the runner records beside
-                              stdout, stderr and the native file
+                              stdout, stderr and the native file. An adapter may
+                              report `resource_selection` when its harness identifies
+                              the resource used for this case.
 
 Translating half (harness-adapter.md §6)
     attempted(applied)        -> the repetitions the protocol asked for, the denominator

@@ -824,5 +824,11 @@ def test_asv_uses_the_authors_clock_with_and_without_a_meter(suite, timer, name)
         assert metadata["benchx_timer"] == name
         assert metadata["benchx_synchronization"] == ("per-call" if wait else "none")
         assert metadata.get("benchx_meter") == ("lab:wait" if wait else None)
+        protocol = doc["coordinates"]["protocol"]
+        assert doc["producer"]["mapping_version"] == "asv-on-pyperf/v3"
+        assert protocol["timer"] == name
+        assert protocol["synchronization"] == metadata["benchx_synchronization"]
+        assert protocol.get("meter") == metadata.get("benchx_meter")
+        assert protocol["asv"]["benchmark_version"] and protocol["gc"] == "disabled"
         if timer in ("elapsed", "Clock()"):
             assert [o["value"] for o in doc["measurement"]["observations"]] == [5 if wait else 2] * 2

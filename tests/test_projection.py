@@ -56,6 +56,17 @@ def test_the_default_matches_what_it_does_not_name():
     assert history().apply(ARROW).identity != history().apply(other).identity
 
 
+def test_default_history_matches_frequency_meter_and_resource_independently():
+    def series(frequency="per-call", meter="lab:a", gpu=0):
+        doc = copy.deepcopy(ARROW)
+        doc["coordinates"]["protocol"].update(synchronization=frequency, meter=meter)
+        if gpu is not None:
+            doc["coordinates"]["resource_selection"] = {"gpu_index": gpu}
+        return identity.series_fingerprint(doc, "demo", identity.MEDIAN)
+
+    assert len({series(), series("per-batch"), series(meter="lab:b"), series(gpu=1), series(gpu=None)}) == 5
+
+
 def test_the_default_ignores_its_named_system_facts():
     other = copy.deepcopy(ARROW)
     other["coordinates"]["environment"]["system"]["os"]["kernel"] = "6.9.0"

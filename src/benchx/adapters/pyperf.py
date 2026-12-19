@@ -40,6 +40,7 @@ import shutil
 import tempfile
 import tomllib
 from pathlib import Path
+from typing import NamedTuple
 
 from .. import snapshot
 from . import benchx_params
@@ -66,8 +67,7 @@ NAME = "pyperf"
 SUITE_IS_SOURCE = True
 CONTEXT_KEY = "pyperf"
 WORKLOAD_PARAMETERS = False
-# 0.3.0: timed by `benchx_params.timed_loop`; the collector is off by default.
-PRODUCER = {"name": "benchx/pyperf-adapter", "version": "0.3.0", "mapping_version": "pyperf-to-benchx/v1"}
+PRODUCER = {"name": "benchx/pyperf-adapter", "version": "0.4.0", "mapping_version": "pyperf-to-benchx/v2"}
 
 QUANTITIES = {
     "wall-time": ("values", {"name": "wall-time", "unit": "s", "direction": "lower-is-better"}),
@@ -427,6 +427,7 @@ def run_driver(
         "stdout": stdout,
         "stderr": stderr,
         "native": {**(native or {"benchmarks": []}), f"benchx_{name}": case_info},
+        "timing": _read_timing(native, case) if skip is None else _Timing({}),
         "artifacts": artifacts,
         "worker_env": read_json(worker_env),
         "passed_env_digest": env_digest(env),
@@ -493,6 +494,7 @@ def run_case(runnable, case, invocation, env, timeout, native_path, env_names=No
         "stdout": stdout,
         "stderr": stderr,
         "native": {**native, "benchx_pyperf": observed} if native is not None and observed else native,
+        "timing": _read_timing(native, case),
         "artifacts": artifacts,
         "worker_env": captured,
         "passed_env_digest": env_digest(env),
@@ -546,7 +548,10 @@ def case_protocol(applied: dict, run: dict, case: str) -> dict:
     """One case's protocol: the order's, and the version of the benchmark function when there is one
     (`benchx_params.source_version`), so that sides that ran different code do not agree."""
     version = run.get("benchmark_version")
-    return {**applied, "pyperf": {"benchmark_version": version}} if version else applied
+    protocol = {**applied, **case_timing(run, case).protocol}
+    if version:
+        protocol["pyperf"] = {"benchmark_version": version}
+    return protocol
 
 
 def harness(info: dict) -> dict:
@@ -573,6 +578,47 @@ def _runs(native: dict, benchmark: dict) -> list[tuple[dict, dict]]:
     return [(run, _effective(native, benchmark, run)) for run in benchmark.get("runs", [])]
 
 
+class _Timing(NamedTuple):
+    protocol: dict
+    error: str | None = None
+
+
+def _read_timing(native: dict | None, case: str) -> _Timing:
+    """Only workers contributing observations establish the timing of the case."""
+    benchmark = _benchmark(native, case)
+    if not benchmark:
+        return _Timing({})
+    agreed = {}
+    for worker, md in _runs(native, benchmark):
+        if not worker.get("values"):
+            continue
+        timer, frequency, meter = md.get("benchx_timer"), md.get("benchx_synchronization"), md.get("benchx_meter")
+        if not isinstance(timer, str) or not timer.strip():
+            return _Timing({}, "missing or invalid benchx_timer in worker metadata")
+        if frequency not in ("none", "per-call"):
+            return _Timing({}, "missing or invalid benchx_synchronization in worker metadata")
+        protocol = {"timer": timer, "synchronization": frequency}
+        if frequency == "per-call":
+            if not isinstance(meter, str) or not meter.strip():
+                return _Timing({}, "per-call synchronization requires a benchx_meter in worker metadata")
+            protocol["meter"] = meter
+        elif "benchx_meter" in md:
+            return _Timing({}, "unexpected benchx_meter without synchronization in worker metadata")
+        if agreed and agreed != protocol:
+            return _Timing({}, f"workers disagree on timing: {agreed} and {protocol}")
+        agreed = protocol
+    return _Timing(agreed)
+
+
+def case_timing(run: dict, case: str) -> _Timing:
+    """Share the driver's validation between protocol and translation. Captured runs have only native data."""
+    if run.get("timed_out"):
+        return _Timing({})
+    if "timing" in run:
+        return run["timing"]
+    return _read_timing(run["native"], case)
+
+
 def skipped(quantities: list[str], reason: str, attempted: int) -> list[dict]:
     """A case its benchmark skipped (asv's NotImplementedError, pytest.skip): one output per quantity."""
     return [
@@ -592,10 +638,9 @@ def translate(case: str, quantities: list[str], run: dict, attempted: int) -> li
     benchmark = _benchmark(native, case)
     runs = _runs(native, benchmark) if benchmark else []
     measured = [(r, md) for r, md in runs if r.get("values")]
+    timing = case_timing(run, case)
     calibration = [
-        (r, md)
-        for r, md in runs
-        if not r.get("values") and ("calibrate_loops" in r["metadata"] or "recalibrate_loops" in r["metadata"])
+        (r, md) for r, md in runs if not r.get("values") and ("calibrate_loops" in md or "recalibrate_loops" in md)
     ]
     outputs = []
     for name in quantities:
@@ -615,6 +660,9 @@ def translate(case: str, quantities: list[str], run: dict, attempted: int) -> li
             measurement = {"status": "error", "reason": "harness.error" if failed else "harness.no-output"}
             if failed and run["stderr"].strip():
                 info["message"] = _failure_message(run["stderr"])
+        elif timing.error:
+            measurement = {"status": "error", "reason": "adapter.mapping-failed"}
+            info["message"] = timing.error
         elif units != {"second"}:
             measurement = {"status": "error", "reason": "adapter.mapping-failed"}
             info["message"] = f"unit {sorted(map(str, units))} is not 'second'; only wall-time is mapped"
