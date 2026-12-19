@@ -6,6 +6,7 @@ import json
 import pytest
 
 from benchx import compare, identity
+from benchx.projection import Projection
 from benchx.results import store_project
 from test_comparator import (
     BASE,
@@ -88,6 +89,18 @@ def test_an_inconsistent_side_loses_only_its_unit_and_preserves_every_input():
     assert list(by_name(doc)) == ["BM_A"] and by_name(doc)["BM_A"]["verdict"] == "regressed"
     assert len(doc["inputs"]) == len(docs)
     assert "BM_B: compatible-synchronization" in compare.render(doc)
+
+
+def test_a_projection_without_timing_overrides_keeps_same_series_matching(monkeypatch):
+    strict = Projection(identity.POLICY_DATA, ["/provenance/subject_tree"], profile="test/strict/v1")
+    monkeypatch.setitem(compare.PROFILES, "strict", strict)
+    docs = run_two()
+    timing(docs, "none")
+    timing(of_head(docs, "BM_B"), "per-call", "lab:a")
+    selected = compare.RUN_PROFILE.select(docs, run_key="run", profile="strict", baseline=BASE)
+    assert [unit.workload["name"] for unit in selected.units] == ["BM_A"]
+    (problem,) = selected.disagreements
+    assert problem["invariant"] == "sides-agree" and problem["workload"]["name"] == "BM_B"
 
 
 def test_missing_and_failed_sides_keep_their_ordinary_status():
