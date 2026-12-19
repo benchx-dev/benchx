@@ -20,6 +20,8 @@ from conftest import git
 @pytest.fixture
 def cupy():
     cp = pytest.importorskip("cupy", exc_type=ImportError)
+    if cp.cuda.runtime.is_hip:
+        pytest.skip("This CuPy build targets HIP")
     try:
         count = cp.cuda.runtime.getDeviceCount()
     except cp.cuda.runtime.CUDARuntimeError as exc:
@@ -42,7 +44,11 @@ def jax(monkeypatch):
     # Leave room for other workers and libraries on a shared card.
     monkeypatch.setenv("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
     jax = pytest.importorskip("jax", exc_type=ImportError)
-    if not any(d.platform == "gpu" and "cuda" in d.client.platform_version.lower() for d in jax.devices()):
+    try:
+        devices = jax.devices("cuda")
+    except RuntimeError as exc:
+        pytest.skip(f"JAX cannot access CUDA: {exc}")
+    if not devices:
         pytest.skip("JAX has no CUDA device")
     return jax
 
@@ -102,7 +108,7 @@ def test_jax_waits_for_the_leaves_of_a_cuda_result(jax):
             run = params.timed_loop(lambda x: {"products": [x @ x, (x * x,)]}, (x,), meter=meter)
             run(3)
             result = run.last
-            assert all(a.is_ready() and a.devices() == {device} for a in jax.tree.leaves(result))
+            assert all(a.is_ready() and a.devices() == {device} for a in jax.tree_util.tree_leaves(result))
             assert float(result["products"][0][0, 0]) == 64
 
 
