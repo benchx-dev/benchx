@@ -3,10 +3,12 @@ coverage does not reach, so its listing and its worker are exercised here with a
 runner that calls the timing function once."""
 
 import functools
+import gc
 import json
 import sys
 import textwrap
 import types
+import weakref
 
 import pytest
 
@@ -372,6 +374,28 @@ def test_pedantic_tears_down_after_a_wait_raises():
     with pytest.raises(ValueError, match="wait failed"):
         benchmark.pedantic(lambda: None, teardown=lambda: events.append("teardown"))
     assert not benchmark.done and events == ["teardown"]
+
+
+def test_pedantic_rebinding_releases_synchronized_results_without_cyclic_gc():
+    class Array:
+        pass
+
+    seen = []
+
+    def target(x):
+        assert all(ref() is None for ref in seen)
+        return x
+
+    benchmark = _fixture(Runner())
+    benchmark.meter = types.SimpleNamespace(name="lab:wait", sync=lambda value: seen.append(weakref.ref(value)))
+    enabled = gc.isenabled()
+    gc.disable()
+    try:
+        result = benchmark.pedantic(target, setup=lambda: ((Array(),), {}))
+        assert len(seen) == 2 and seen[-1]() is result
+    finally:
+        if enabled:
+            gc.enable()
 
 
 def test_an_unknown_meter_fails_before_pedantic_setup():

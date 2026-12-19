@@ -21,6 +21,7 @@ import itertools
 import re
 import textwrap
 import time
+import weakref
 from collections import Counter
 from types import SimpleNamespace
 
@@ -195,12 +196,15 @@ def _synchronized_loop(func, timer, keep_gc, sync):
             value = local_func()
             wait(value)
             elapsed = local_timer() - start
-            run.last = value
+            callback.last = value
             return elapsed
         finally:
             if enabled:
                 gc.enable()
 
+    # Pedantic setup can create a fresh callback per call. A reference to run
+    # inside its closure would retain every bound array and result until cyclic GC.
+    callback = weakref.proxy(run)
     run.last = None
     return run
 
