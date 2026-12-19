@@ -1,3 +1,35 @@
+# 0.4.0 (unreleased)
+
+New features:
+- The pyperf, ASV and pytest-benchmark adapters can wait after each call for
+  JAX results, a CuPy stream, a Torch CUDA device or a custom completion condition.
+  See [Timing asynchronous work](docs/benchx.md#timing-asynchronous-work).
+- `bx bench PATH --adapter pytest-benchmark` runs tests written for pytest-benchmark,
+  collected by pytest and timed by pyperf, including `benchmark.pedantic` with `setup`/`teardown`;
+  PATH may be a node id, as for pytest. The project's pytest configuration is not read; its
+  conftest.py files are (#88).
+- `bx compare TARGET --profile variants --adapter pytest-benchmark --suite PATH`
+  can run and compare two values of a parametrized test or fixture.
+
+Bug fixes:
+- `bx bench PATH --adapter asv` with PATH the top of a git checkout takes that checkout as
+  the tree, not the directory above it (#88).
+
+Changes which may require action from users:
+- New Python benchmark results record the clock and synchronization strategy.
+  Default history distinguishes strategies, meters and reported resources.
+  The three run profiles now warn about different meters and resources and
+  reject comparisons between per-call and per-batch waits.
+- The pyperf, asv and pytest-benchmark adapters time calls with one loop (`benchx_params.timed_loop`); the pyperf
+  adapter hands it to `bench_time_func` instead of using `bench_func`. The asv adapter no longer
+  unpacks the arguments at every call, so a very fast benchmark reads a few ns lower without params
+  and about 15 ns higher with them (a call through `functools.partial`).
+- The garbage collector is off while calls are timed in the pyperf, asv and pytest-benchmark adapters. `adapter.precision.gc` in
+  `benchx.conf.json` (`"disabled"`, the default, or `"enabled"`) sets it; there is no flag. The work
+  order's precision has a new optional `gc`, which Google Benchmark refuses. pyperf-adapter results
+  made before recorded `gc: enabled`, so they do not compare with new ones unless the config says
+  `"enabled"`.
+
 # 0.3.0 (12/07/2026)
 
 This release makes `bx compare` more reliable, and makes the examples executable.

@@ -1,10 +1,30 @@
 """benchx_params: asv's parameter conventions, shared by the adapters whose benchmarks take them."""
 
+import gc
 import re
+import sys
+import weakref
 from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
 
 from benchx.adapters import asv_runtime, base
 from benchx.adapters import benchx_params as params
+
+
+def test_timing_metadata_records_the_clock_and_only_the_meters_name():
+    class Clock:
+        def __call__(self):
+            return 0
+
+    meter = SimpleNamespace(name="lab:stream", sync=lambda value: None, handle=object())
+    assert params.timing_metadata(meter, Clock()) == {
+        "benchx_timer": f"{Clock.__module__}.{Clock.__qualname__}",
+        "benchx_synchronization": "per-call",
+        "benchx_meter": "lab:stream",
+    }
+    assert params.timing_metadata(None) == {"benchx_timer": "perf_counter", "benchx_synchronization": "none"}
 
 
 def test_stable_repr_drops_a_default_address_and_nothing_else():
@@ -163,3 +183,290 @@ def test_search_name_is_exactly_what_expand_searches():
             exactly = "^" + re.escape(params.search_name("f", ids, index)) + "$"
             assert params.expand("f", ids, exactly) == [(case, index)]
     assert params.expand("g", [], "^" + re.escape(params.search_name("g", [], None)) + "$") == [("g", None)]
+
+
+@pytest.fixture
+def restore_gc():
+    before = gc.isenabled()
+    yield
+    gc.enable() if before else gc.disable()
+
+
+@pytest.mark.parametrize("loops", [1, 5])
+def test_timed_loop_reads_the_clock_once_before_and_once_after_the_calls(loops):
+    calls, ticks = [], iter([100.0, 102.5])
+    run = params.timed_loop(lambda *args: calls.append(args), (1, 2), timer=lambda: next(ticks))
+    assert run(loops) == 2.5  # the two readings, nothing else
+    assert calls == [(1, 2)] * loops  # the arguments are bound once and passed to every call
+
+
+def test_timed_loop_passes_keyword_arguments_to_every_call():
+    calls = []
+    params.timed_loop(lambda *args, **kwargs: calls.append((args, kwargs)), (1,), kwargs={"x": 2})(3)
+    assert calls == [((1,), {"x": 2})] * 3
+
+
+def test_timed_loop_binds_nothing_for_a_call_without_arguments(monkeypatch):
+    def refuse(*args, **kwargs):
+        raise AssertionError("a call without arguments went through functools.partial")
+
+    monkeypatch.setattr(params.functools, "partial", refuse)
+    params.timed_loop(lambda: None, (), kwargs={})(2)
+
+
+@pytest.mark.parametrize("loops", [1, 5])
+def test_timed_loop_keeps_what_the_last_call_returned(loops):
+    returned = iter(range(1, 100))
+    run = params.timed_loop(lambda: next(returned))
+    assert run.last is None
+    run(loops)
+    assert run.last == loops  # the calls returned 1, 2, ..., loops
+    run(2)
+    assert run.last == loops + 2
+
+
+@pytest.mark.parametrize("before", [True, False])
+def test_timed_loop_switches_the_collector_off_while_it_runs_and_back_as_it_was(restore_gc, before):
+    seen = []
+    gc.enable() if before else gc.disable()
+    params.timed_loop(lambda: seen.append(gc.isenabled()))(3)
+    assert seen == [False] * 3 and gc.isenabled() is before
+
+
+@pytest.mark.parametrize("before", [True, False])
+def test_timed_loop_with_keep_gc_leaves_the_collector_as_found(restore_gc, before):
+    seen = []
+    gc.enable() if before else gc.disable()
+    params.timed_loop(lambda: seen.append(gc.isenabled()), keep_gc=True)(3)
+    assert seen == [before] * 3 and gc.isenabled() is before
+
+
+@pytest.mark.parametrize("names", [[], ["backend", "size"], ["renamed", "other"]])
+def test_meter_for_gets_the_live_values_of_each_combination(names):
+    lib = {"xp": "jax.numpy"}  # unhashable
+    values, _, _ = params.normalize([[lib, {}], [10, 20]], names)
+    source = SimpleNamespace(meter_for=lambda xp, n: "bx:jax" if xp is lib and n == 20 else None)
+    assert [params.meter_choice([source], params.combination(values, i)) for i in range(4)] == [
+        None,
+        "bx:jax",
+        None,
+        None,
+    ]
+
+
+def test_the_first_meter_declaration_wins_including_none():
+    absent = SimpleNamespace()
+    fixed = SimpleNamespace(meter="bx:jax")
+    selector = SimpleNamespace(meter_for=lambda: "bx:cupy")
+    assert params.meter_choice([absent], ()) is None
+    assert params.meter_choice([absent, selector, fixed], ()) == "bx:cupy"
+    assert params.meter_choice([fixed, selector], ()) == "bx:jax"
+    assert params.meter_choice([SimpleNamespace(meter=None), fixed], ()) is None
+    fixed.meter_for = lambda: None
+    assert params.meter_choice([selector, fixed], ()) == "bx:cupy"
+    with pytest.raises(ValueError, match="meter and meter_for"):
+        params.meter_choice([fixed], ())
+    with pytest.raises(TypeError, match="meter_for must be callable"):
+        params.meter_choice([SimpleNamespace(meter_for=None)], ())
+
+
+def test_only_the_selected_builtin_is_imported(monkeypatch):
+    waits = []
+    monkeypatch.setitem(sys.modules, "jax", SimpleNamespace(block_until_ready=waits.append))
+    monkeypatch.setitem(sys.modules, "cupy", None)
+    monkeypatch.setitem(sys.modules, "torch", None)
+    module = SimpleNamespace(benchx_register_meters=lambda registry: pytest.fail("unexpected hook"))
+    assert params.resolve_meter(None, module) is None
+    meter = params.resolve_meter("bx:jax", module)
+    tree = {"x": [object(), object()]}
+    meter.sync(tree)
+    assert meter.name == "bx:jax" and waits == [tree] and waits[0] is tree
+    with pytest.raises(ValueError, match="unknown meter"):
+        params.resolve_meter("bx:missing", module)
+
+
+@pytest.mark.parametrize("name, library", [("bx:jax", "jax"), ("bx:torch-cuda", "torch"), ("bx:cupy", "cupy")])
+def test_unavailable_meter_names_the_library(monkeypatch, name, library):
+    monkeypatch.setitem(sys.modules, library, None)
+    with pytest.raises(ImportError, match=f"{name}.*{library}"):
+        params.resolve_meter(name)
+
+
+@pytest.mark.parametrize("choice", ["bx:cupy", "lab:cupy-stream", "instance"])
+def test_cupy_stream_is_captured_once_per_case(monkeypatch, choice):
+    captures, waits, hooks = [], [], []
+
+    def get_current_stream():
+        captured = cupy.cuda.device
+        captures.append(captured)
+        return SimpleNamespace(synchronize=lambda: waits.append(captured))
+
+    cupy = SimpleNamespace(cuda=SimpleNamespace(get_current_stream=get_current_stream))
+    monkeypatch.setitem(sys.modules, "cupy", cupy)
+
+    class CuPyStreamMeter:
+        name = "lab:cupy-stream"
+
+        def __init__(self):
+            self.stream = cupy.cuda.get_current_stream()
+
+        def sync(self, value):
+            self.stream.synchronize()
+
+    def register(registry):
+        hooks.append(cupy.cuda.device)
+        registry.register(CuPyStreamMeter())
+
+    module = SimpleNamespace(benchx_register_meters=register)
+    meters = []
+    for device in [0, 1]:
+        cupy.cuda.device = device
+        meters.append(params.resolve_meter(CuPyStreamMeter() if choice == "instance" else choice, module))
+    assert hooks == ([0, 1] if choice == "lab:cupy-stream" else [])
+    for meter in meters:
+        assert meter.name == ("bx:cupy" if choice == "bx:cupy" else "lab:cupy-stream")
+        meter.sync(None)
+        meter.sync(object())
+    assert captures == [0, 1] and waits == [0, 0, 1, 1]
+    with pytest.raises(ValueError, match="unknown meter 'lab:cupy-stream'"):
+        params.resolve_meter("lab:cupy-stream", SimpleNamespace())
+
+
+def test_torch_wait_uses_the_current_device_and_takes_no_arguments(monkeypatch):
+    waits = []
+    cuda = SimpleNamespace(synchronize=lambda: waits.append(cuda.device))
+    monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(cuda=cuda))
+    for device in [0, 1]:
+        cuda.device = device
+        meter = params.resolve_meter("bx:torch-cuda")
+        assert meter.name == "bx:torch-cuda"
+        meter.sync(None)
+        meter.sync(object())
+    assert waits == [0, 0, 1, 1]
+
+
+@pytest.mark.parametrize(
+    "obj, error, message",
+    [
+        (object(), TypeError, "instance"),
+        (SimpleNamespace(name=2), TypeError, "string name"),
+        (SimpleNamespace(name=" "), TypeError, "nonempty"),
+        (SimpleNamespace(name="bx:jax", sync=str), ValueError, "reserved"),
+        (SimpleNamespace(name="pad ", sync=str), ValueError, "whitespace"),
+        (SimpleNamespace(name="two\nlines", sync=str), ValueError, "newlines"),
+        (SimpleNamespace(name="bad", sync=42), TypeError, "callable sync"),
+        (SimpleNamespace(name="bad", sync=lambda: None), TypeError, "accept sync"),
+        (type("NotAnInstance", (), {"name": "lab:class", "sync": str}), TypeError, "instance"),
+    ],
+)
+def test_invalid_meter_instances_fail_even_in_an_unused_registration(obj, error, message):
+    with pytest.raises(error, match=message):
+        params.resolve_meter(obj)
+    module = SimpleNamespace(benchx_register_meters=lambda registry: registry.register(obj))
+    with pytest.raises(error, match=message):
+        params.resolve_meter("lab:other", module)
+
+
+def test_duplicate_registration_and_invalid_hook_are_refused():
+    def register(registry):
+        meter = SimpleNamespace(name="lab:example", sync=lambda value: None)
+        registry.register(meter)
+        registry.register(meter)
+
+    with pytest.raises(ValueError, match="duplicate meter name 'lab:example'"):
+        params.resolve_meter("lab:example", SimpleNamespace(benchx_register_meters=register))
+    with pytest.raises(TypeError, match="benchx_register_meters must be callable"):
+        params.resolve_meter("lab:example", SimpleNamespace(benchx_register_meters=None))
+
+
+def test_a_registration_does_not_outlive_its_case():
+    # Some extension callables (like str) have no inspectable signature.
+    meter = SimpleNamespace(name="lab:example", sync=str)
+    module = SimpleNamespace(benchx_register_meters=lambda registry: registry.register(meter))
+    assert params.resolve_meter("lab:example", module) is meter
+    module.benchx_register_meters = lambda registry: None
+    with pytest.raises(ValueError, match="unknown meter 'lab:example'"):
+        params.resolve_meter("lab:example", module)
+
+
+@pytest.mark.parametrize("loops", [1, 17])
+@pytest.mark.parametrize("synchronized", [False, True])
+def test_each_wait_is_inside_the_two_clock_readings(loops, synchronized):
+    events, values = [], []
+    now = 0
+
+    def clock():
+        events.append("clock")
+        assert run.last is None  # even at the closing read
+        return now
+
+    def target(x, *, meter):
+        nonlocal now
+        assert (x, meter) == (42, "target argument")
+        events.append("call")
+        now += 2
+        values.append(object())
+        return values[-1]
+
+    def wait(value):
+        nonlocal now
+        assert value is values[-1]
+        events.append("wait")
+        now += 3
+        return object()  # the wait cannot replace the result
+
+    meter = SimpleNamespace(sync=wait) if synchronized else None
+    run = params.timed_loop(target, (42,), clock, kwargs={"meter": "target argument"}, meter=meter)
+    if synchronized:
+        meter.sync = None  # bound when constructing the loop
+    assert run(loops) == (5 if synchronized else 2) * loops
+    assert events == ["clock", *(["call", "wait"] if synchronized else ["call"]) * loops, "clock"]
+    assert run.last is values[-1]
+
+
+def test_device_wait_receives_none_every_time():
+    waits = []
+    run = params.timed_loop(lambda: None, meter=SimpleNamespace(sync=waits.append))
+    run(3)
+    run(1)
+    assert waits == [None] * 4 and run.last is None
+
+
+def test_a_wait_releases_intermediate_results_before_the_next_call():
+    class Result:
+        pass
+
+    seen = []
+
+    def target():
+        assert not any(ref() is not None for ref in seen)
+        return Result()
+
+    run = params.timed_loop(target, meter=SimpleNamespace(sync=lambda value: seen.append(weakref.ref(value))))
+    run(4)
+    assert len(seen) == 4 and seen[-1]() is run.last
+
+
+@pytest.mark.parametrize("before", [False, True])
+@pytest.mark.parametrize("keep_gc", [False, True])
+@pytest.mark.parametrize("fail", ["call", "wait", None])
+@pytest.mark.parametrize("loops", [1, 3])
+def test_synchronized_calls_and_waits_share_gc_policy_even_on_error(restore_gc, before, keep_gc, fail, loops):
+    seen = []
+
+    def step(name):
+        seen.append((name, gc.isenabled()))
+        if name == fail:
+            raise RuntimeError(name)
+
+    run = params.timed_loop(lambda: step("call"), keep_gc=keep_gc, meter=SimpleNamespace(sync=lambda v: step("wait")))
+    gc.enable() if before else gc.disable()
+    if fail:
+        with pytest.raises(RuntimeError, match=fail):
+            run(loops)
+        assert run.last is None
+    else:
+        run(loops)
+    assert gc.isenabled() is before
+    expected = ["call"] if fail == "call" else ["call", "wait"] * (1 if fail else loops)
+    assert seen == [(name, before and keep_gc) for name in expected]
