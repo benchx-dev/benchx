@@ -1,3 +1,17 @@
+# 0.4.0 (unreleased)
+
+New features:
+- `bx bench PATH --adapter pytest-benchmark` runs tests written for pytest-benchmark,
+  collected by pytest and timed by pyperf, including `benchmark.pedantic` with `setup`/`teardown`;
+  PATH may be a node id, as for pytest. The project's pytest configuration is not read; its
+  conftest.py files are (#88).
+- `bx compare TARGET --profile variants --adapter pytest-benchmark --suite PATH`
+  can run and compare two values of a parametrized test or fixture.
+
+Bug fixes:
+- `bx bench PATH --adapter asv` with PATH the top of a git checkout takes that checkout as
+  the tree, not the directory above it (#88).
+
 # 0.3.0 (12/07/2026)
 
 This release makes `bx compare` more reliable, and makes the examples executable.
