@@ -8,13 +8,18 @@ on `sys.path`, where a benchmark's own `import params` must not find it.
 A benchmark declares `params` (one list of values per parameter, or a single flat list)
 and `param_names`. One combination of values is one case, in `itertools.product` order,
 and a value is recorded as the string `stable_repr` gives, as asv does.
+
+It also holds `timed_loop`, the loop the adapters time calls with.
 """
 
+import functools
+import gc
 import hashlib
 import inspect
 import itertools
 import re
 import textwrap
+import time
 from collections import Counter
 
 
@@ -29,11 +34,47 @@ def stable_repr(obj) -> str:
     return text
 
 
-def source_version(func):
+def timed_loop(func, args=(), timer=time.perf_counter, keep_gc=False, kwargs=None):
+    """pyperf's `time_func(loops)` for `func(*args, **kwargs)`: one clock reading before and one after a
+    batch of calls, as pyperf's `bench_func` does, with the collector off while they run unless `keep_gc`.
+    What the last call returned is `run.last`, set once the clock has stopped: the loop stores nothing
+    at the other calls, so a very fast function reads no slower for it. The arguments are bound once with
+    `functools.partial`; a call without any is a plain call, which a `partial` would make slower."""
+    if args or kwargs:
+        func = functools.partial(func, *args, **(kwargs or {}))
+
+    def run(loops):
+        local_func, local_timer = func, timer  # fast locals, as in pyperf's loop
+        enabled = gc.isenabled()
+        if not keep_gc:
+            gc.disable()
+        try:
+            if loops != 1:
+                calls = range(loops - 1)  # made before the clock starts
+                start = local_timer()
+                for _ in calls:
+                    local_func()
+                value = local_func()
+            else:
+                start = local_timer()
+                value = local_func()
+            elapsed = local_timer() - start
+            run.last = value
+            return elapsed
+        finally:
+            if enabled:
+                gc.enable()
+
+    run.last = None  # until a batch has run
+    return run
+
+
+def source_version(func, decorators=True):
     """The version of a benchmark function, as asv has it: an explicit `version` attribute (any value,
     kept as a string), else a SHA-256 of its source text, which is what asv_runner hashes for a plain
     function: the lines stripped of trailing whitespace, dedented. Comments and docstrings count. What the
-    function calls, its `params` and the library under test do not. None when the source cannot be read
+    function calls, its `params` and the library under test do not, nor, without `decorators`, the lines
+    before `def` (pytest's marks, such as a `parametrize` list). None when the source cannot be read
     (a built-in, code made by `exec`) and no version is declared."""
     declared = getattr(func, "version", None)
     if declared is not None:
@@ -42,6 +83,9 @@ def source_version(func):
         lines, _ = inspect.getsourcelines(func)
     except (OSError, TypeError):
         return None
+    if not decorators:
+        defined = itertools.dropwhile(lambda line: not line.lstrip().startswith(("def ", "async def ")), lines)
+        lines = list(defined) or lines  # a lambda has no `def`
     source = textwrap.dedent("\n".join(line.rstrip() for line in lines)).rstrip()
     return hashlib.sha256(source.encode("utf-8")).hexdigest()
 

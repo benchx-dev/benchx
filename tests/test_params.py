@@ -1,7 +1,10 @@
 """benchx_params: asv's parameter conventions, shared by the adapters whose benchmarks take them."""
 
+import gc
 import re
 from pathlib import Path
+
+import pytest
 
 from benchx.adapters import asv_runtime, base
 from benchx.adapters import benchx_params as params
@@ -163,3 +166,59 @@ def test_search_name_is_exactly_what_expand_searches():
             exactly = "^" + re.escape(params.search_name("f", ids, index)) + "$"
             assert params.expand("f", ids, exactly) == [(case, index)]
     assert params.expand("g", [], "^" + re.escape(params.search_name("g", [], None)) + "$") == [("g", None)]
+
+
+@pytest.fixture
+def restore_gc():
+    before = gc.isenabled()
+    yield
+    gc.enable() if before else gc.disable()
+
+
+@pytest.mark.parametrize("loops", [1, 5])
+def test_timed_loop_reads_the_clock_once_before_and_once_after_the_calls(loops):
+    calls, ticks = [], iter([100.0, 102.5])
+    run = params.timed_loop(lambda *args: calls.append(args), (1, 2), timer=lambda: next(ticks))
+    assert run(loops) == 2.5  # the two readings, nothing else
+    assert calls == [(1, 2)] * loops  # the arguments are bound once and passed to every call
+
+
+def test_timed_loop_passes_keyword_arguments_to_every_call():
+    calls = []
+    params.timed_loop(lambda *args, **kwargs: calls.append((args, kwargs)), (1,), kwargs={"x": 2})(3)
+    assert calls == [((1,), {"x": 2})] * 3
+
+
+def test_timed_loop_binds_nothing_for_a_call_without_arguments(monkeypatch):
+    def refuse(*args, **kwargs):
+        raise AssertionError("a call without arguments went through functools.partial")
+
+    monkeypatch.setattr(params.functools, "partial", refuse)
+    params.timed_loop(lambda: None, (), kwargs={})(2)
+
+
+@pytest.mark.parametrize("loops", [1, 5])
+def test_timed_loop_keeps_what_the_last_call_returned(loops):
+    returned = iter(range(1, 100))
+    run = params.timed_loop(lambda: next(returned))
+    assert run.last is None
+    run(loops)
+    assert run.last == loops  # the calls returned 1, 2, ..., loops
+    run(2)
+    assert run.last == loops + 2
+
+
+@pytest.mark.parametrize("before", [True, False])
+def test_timed_loop_switches_the_collector_off_while_it_runs_and_back_as_it_was(restore_gc, before):
+    seen = []
+    gc.enable() if before else gc.disable()
+    params.timed_loop(lambda: seen.append(gc.isenabled()))(3)
+    assert seen == [False] * 3 and gc.isenabled() is before
+
+
+@pytest.mark.parametrize("before", [True, False])
+def test_timed_loop_with_keep_gc_leaves_the_collector_as_found(restore_gc, before):
+    seen = []
+    gc.enable() if before else gc.disable()
+    params.timed_loop(lambda: seen.append(gc.isenabled()), keep_gc=True)(3)
+    assert seen == [before] * 3 and gc.isenabled() is before

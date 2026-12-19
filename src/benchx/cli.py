@@ -409,10 +409,19 @@ def _bench_target(args) -> tuple[str, str | None, str | None]:
     is a Python module (the shorthand `bx bench MODULE.py [FUNCTION ...]`): its
     checkout is the target, its path in it the suite, and the harness pyperf. With
     `--adapter asv` it is an asv suite instead (`bx bench PATH --adapter asv`): PATH
-    holds asv.conf.json or is the benchmark directory."""
+    holds asv.conf.json or is the benchmark directory. With `--adapter pytest-benchmark`
+    PATH is a test file or directory of tests, or pytest's `FILE::TEST`, which also names
+    the test as a case (`args.functions`)."""
     if not args.suite and args.adapter == "asv":
         logger.debug("the asv shorthand: --adapter asv on the command line, and no --suite")
         return (*bench_mod.asv_target(args.target, args.tree), "asv")
+    if not args.suite and args.adapter == "pytest-benchmark":
+        logger.debug("the pytest-benchmark shorthand: --adapter pytest-benchmark on the command line, and no --suite")
+        path, node_sep, node = args.target.partition("::")
+        target, suite = bench_mod.tests_target(path, args.tree)
+        if node_sep:
+            args.functions.append(f"{suite}::{node}")
+        return target, suite, "pytest-benchmark"
     if args.suite or not args.target.endswith(".py"):
         if args.tree:
             raise UsageError("--tree belongs to the shorthands; give the tree as the TARGET with --suite")
@@ -468,7 +477,7 @@ def _common(cfg, args, *, forced_adapter=None, forced_suite=None) -> dict:
         raise config_mod.ConfigError(
             f"adapter {given!r}, but {cfg.where} sets adapter.name to {block['name']!r}, "
             "and its precision belongs to that harness and the ones that share it "
-            "(pyperf and asv)"
+            "(pyperf, asv and pytest-benchmark)"
         )
     sources = []
     quantities = (
@@ -595,17 +604,18 @@ def cmd_bench(args):
     if (cfg := _load("bench")) is None:
         return EXIT_REFUSED
     try:
-        if args.functions and args.filter:
-            raise UsageError("give case names or --filter, not both")
         target, forced_suite, forced_adapter = _bench_target(args)
+        if args.functions and args.filter:
+            raise UsageError("give case names or --filter, not both (a FILE::TEST target names a case)")
         settings = _common(cfg, args, forced_adapter=forced_adapter, forced_suite=forced_suite)
         settings["labels"], settings["round_"], settings["slot"], rounds = _session_position(args)
         session.check_harness(
             settings["adapter"], settings["flags"], settings["file_precision"], settings["quantities"]
         )
         _needs_provider(cfg, target)
-        # A name may carry `(arguments)` where the harness has parametrized benchmarks.
-        names = harnesses.exact_filter(args.functions, harnesses.get(settings["adapter"]).NAMES_TAKE_ARGUMENTS)
+        # A name may carry its arguments, `(…)` or pytest's `[…]`, where the harness has parametrized benchmarks.
+        harness = harnesses.get(settings["adapter"])
+        names = harnesses.exact_filter(args.functions, harness.ARGUMENTS)
     except (UsageError, config_mod.ConfigError, bench_mod.SessionError) as e:
         say.error(f"bx bench: error: {e}")
         return EXIT_REFUSED
@@ -632,7 +642,7 @@ def cmd_bench(args):
             return EXIT_REFUSED
     # Where a quiet run says it started, before a provider that builds takes its time.
     say.progress(
-        f"measuring {Path(settings['suite']).name if settings.get('suite') else 'the suite'} on {target}"
+        f"measuring {Path(settings.get('suite') or '.').name or 'the suite'} on {target}"  # `.`: pytest's tests
         + _placed(settings, rounds)
     )
     try:
@@ -1278,6 +1288,7 @@ def _add_target_options(parser, command):
     parser.add_argument(
         "--suite",
         help="pyperf: the module's path in the working tree; "
+        "pytest-benchmark: a test file or directory in it; "
         "google-benchmark: the binary in the build directory "
         "(default: adapter.suite; required)",
     )
@@ -1285,13 +1296,14 @@ def _add_target_options(parser, command):
         "--filter",
         help="a case filter regex (pyperf, asv: searched in the name, and in "
         "name(p0, p1) of a parametrized benchmark; "
+        "pytest-benchmark: searched in the node id; "
         "google-benchmark: --benchmark_filter)",
     )
     parser.add_argument(
         "--exclude",
         metavar="REGEX",
         help="leave out the cases this regex is searched in, as --filter searches "
-        "(pyperf, asv; with --filter or case names, of those they select)",
+        "(pyperf, asv, pytest-benchmark; with --filter or case names, of those they select)",
     )
     parser.add_argument(
         "--quantity",
@@ -1442,6 +1454,9 @@ def main(argv=None):
         "asv.conf.json (its benchmark_dir is the suite) or is the benchmark directory; "
         "--filter searches name(p0, p1) per parameter combination, as asv run --bench, "
         "and the precision flags left out come from each benchmark's own attributes. "
+        "The shorthand bx bench PATH --adapter pytest-benchmark runs the tests under "
+        "PATH (a file or directory, or pytest's FILE::TEST) that use the benchmark fixture, "
+        "timed by pyperf. "
         "Precision comes "
         "from the harness's defaults, the config file (pyperf; bx config init "
         "writes one) and the flags: flags win.",
@@ -1449,14 +1464,16 @@ def main(argv=None):
     p.add_argument(
         "target",
         metavar="TARGET",
-        help="@CONFIG[=SOURCE_REF], a path, or (with no --suite) a Python file or an asv suite",
+        help="@CONFIG[=SOURCE_REF], a path, or (with no --suite) a Python file, an asv suite, "
+        "or pytest-benchmark tests",
     )
     p.add_argument(
         "functions",
         nargs="*",
         metavar="FUNCTION",
         help="exact case names (default: all cases); pyperf, asv: the name of a "
-        "parametrized benchmark selects all its combinations",
+        "parametrized benchmark selects all its combinations; pytest-benchmark: node ids, "
+        "where one without its [...] selects every parametrization, and a class's or file's every test",
     )
     _add_target_options(p, "bench")
     p.add_argument("--tree", help="the shorthand's tree (default: the module's or suite's git checkout or directory)")
@@ -1465,7 +1482,8 @@ def main(argv=None):
         type=float,
         help=f"seconds before one case is stopped (default: timeouts.case_s, else "
         f"{config_mod.DEFAULTS['timeouts.case_s']:g}; asv: {harnesses.ASV.DEFAULT_CASE_TIMEOUT_S}, "
-        "all rounds, each also stopped at the benchmark's own timeout)",
+        "all rounds, each also stopped at the benchmark's own timeout; "
+        f"pytest-benchmark: {harnesses.PYTEST_BENCHMARK.DEFAULT_CASE_TIMEOUT_S:g})",
     )
     p.add_argument(
         "--label",
