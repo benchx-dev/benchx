@@ -9,7 +9,8 @@ A benchmark declares `params` (one list of values per parameter, or a single fla
 and `param_names`. One combination of values is one case, in `itertools.product` order,
 and a value is recorded as the string `stable_repr` gives, as asv does.
 
-It also holds `timed_loop`, the loop the adapters time calls with.
+The timing workers also use this file to select a meter and build `timed_loop`.
+Only a worker that selects a built-in meter needs its optional library.
 """
 
 import functools
@@ -21,6 +22,9 @@ import re
 import textwrap
 import time
 from collections import Counter
+from types import SimpleNamespace
+
+_MISSING = object()
 
 
 def stable_repr(obj) -> str:
@@ -32,6 +36,95 @@ def stable_repr(obj) -> str:
         if default and default[2] == match[2]:
             text = match[1] + match[3]
     return text
+
+
+def meter_choice(sources, args):
+    """First declaration wins, including an explicit `meter = None`. A selector sees
+    the live parameters in declaration order, without labels or cached setup data."""
+    for source in sources:
+        fixed = getattr(source, "meter", _MISSING)
+        selector = getattr(source, "meter_for", _MISSING)
+        if selector is not _MISSING:
+            if fixed is not _MISSING:
+                raise ValueError("declare only one of meter and meter_for at the same level")
+            if not callable(selector):
+                raise TypeError("meter_for must be callable")
+            return selector(*args)
+        if fixed is not _MISSING:
+            return fixed
+    return None
+
+
+def _custom_meter(obj):
+    name = getattr(obj, "name", None)
+    if isinstance(obj, type) or not isinstance(name, str) or not name.strip():
+        raise TypeError("a meter must be an instance with a nonempty string name and a sync(value) method")
+    if name.startswith("bx:"):
+        raise ValueError(f"meter name {name!r} is reserved for benchx")
+    # pyperf strips these spaces and rejects newlines. Never record a different name.
+    if name != name.strip() or "\n" in name or "\r" in name:
+        raise ValueError("a meter name cannot contain newlines or leading or trailing whitespace")
+    sync = getattr(obj, "sync", None)
+    if not callable(sync):
+        raise TypeError(f"meter {name!r} needs a callable sync(value)")
+    try:
+        signature = inspect.signature(sync)
+    except (TypeError, ValueError):  # some extension methods have no signature
+        pass
+    else:
+        try:
+            signature.bind(None)
+        except TypeError as exc:
+            raise TypeError(f"meter {name!r} must accept sync(value): {exc}") from exc
+    return obj
+
+
+class _MeterRegistry:
+    """Custom meters for just this case in this worker."""
+
+    def __init__(self):
+        self.meters = {}
+
+    def register(self, obj):
+        name = _custom_meter(obj).name
+        if name in self.meters:
+            raise ValueError(f"duplicate meter name {name!r}")
+        self.meters[name] = obj
+
+
+def resolve_meter(choice, module=None):
+    """Resolve after setup, once per worker. The suite owns device placement."""
+    if choice is None:
+        return None
+    if not isinstance(choice, str):
+        return _custom_meter(choice)
+    try:
+        if choice == "bx:jax":
+            import jax
+
+            return SimpleNamespace(name=choice, sync=jax.block_until_ready)
+        if choice == "bx:cupy":
+            import cupy
+
+            stream = cupy.cuda.get_current_stream()
+            return SimpleNamespace(name=choice, sync=lambda value: stream.synchronize())
+        if choice == "bx:torch-cuda":
+            import torch
+
+            return SimpleNamespace(name=choice, sync=lambda value: torch.cuda.synchronize())
+    except ImportError as exc:
+        raise ImportError(f"cannot load meter {choice!r}: {exc}") from exc
+
+    if not choice.startswith("bx:"):
+        register = getattr(module, "benchx_register_meters", _MISSING)
+        if register is not _MISSING:
+            if not callable(register):
+                raise TypeError("benchx_register_meters must be callable")
+            registry = _MeterRegistry()
+            register(registry)
+            if choice in registry.meters:
+                return registry.meters[choice]
+    raise ValueError(f"unknown meter {choice!r}")
 
 
 def timed_loop(func, args=(), timer=time.perf_counter, keep_gc=False, kwargs=None):
