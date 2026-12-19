@@ -78,7 +78,7 @@ NAME = "asv"
 CONTEXT_KEY = "asv"
 WORKLOAD_PARAMETERS = False
 SUITE_IS_SOURCE = True  # the suite is Python source, as pyperf's
-PRODUCER = {"name": "benchx/asv-adapter", "version": "0.2.0", "mapping_version": "asv-on-pyperf/v2"}
+PRODUCER = {"name": "benchx/asv-adapter", "version": "0.3.0", "mapping_version": "asv-on-pyperf/v3"}
 QUANTITIES = pyperf.QUANTITIES
 ENV_ALLOWLIST = pyperf.ENV_ALLOWLIST
 
@@ -149,7 +149,6 @@ def protocol(precision: dict) -> tuple[dict, dict]:
         levels.append({"unit": "value", "n": invocation["values"]})
     applied = {
         "repetitions": {"mode": "fixed", "levels": levels},
-        "timer": "perf_counter",
         "gc": invocation["gc"],
         "environment": "inherit-all",
     }
@@ -536,7 +535,8 @@ def _case_applied(applied: dict, plan: dict, version: str | None = None) -> dict
 
 def case_protocol(applied: dict, run: dict, case: str) -> dict:
     asv = run["native"]["benchx_asv"]
-    return _case_applied(applied, asv["plan"], asv["benchmark"].get("version"))
+    protocol = _case_applied(applied, asv["plan"], asv["benchmark"].get("version"))
+    return {**protocol, **pyperf.case_timing(run, case).protocol}
 
 
 def attempted(applied: dict) -> int:

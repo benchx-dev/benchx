@@ -115,7 +115,12 @@ def _run_cuda_case(tmp, monkeypatch, target, meter):
     md = json.loads(native.read_text())["metadata"]
     assert md["benchx_meter"] == meter and md["benchx_synchronization"] == "per-call"
     (result,) = out.glob("*wall-time*.json")
-    measurement = json.loads(result.read_text())["measurement"]
+    doc = json.loads(result.read_text())
+    coords = doc["coordinates"]
+    assert coords["protocol"]["meter"] == meter and coords["protocol"]["synchronization"] == "per-call"
+    assert coords["protocol"]["timer"] == "perf_counter"
+    assert "resource_selection" not in coords
+    measurement = doc["measurement"]
     assert measurement["status"] == "success" and len(measurement["observations"]) == 2
 
 

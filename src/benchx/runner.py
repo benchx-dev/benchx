@@ -612,6 +612,10 @@ def run(order_path, out_dir, allow_collectors=False) -> dict:
                     "procedure": procedure,
                     "provenance": provenance,
                 }
+                # Only a resource the harness identified for this case belongs on the measurement.
+                selection = run_.get("resource_selection")
+                if not condition and isinstance(selection, dict) and selection:
+                    document["coordinates"]["resource_selection"] = selection
                 # A result says so when its subject or benchmark tree is dirty (schema §4.1).
                 dirty = [code for flag, code in snapshot.DIRTY_WARNINGS if provenance[flag] == "dirty"]
                 warnings = (

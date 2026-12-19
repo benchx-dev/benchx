@@ -509,6 +509,12 @@ def test_xp_bench_selects_by_fixture_before_regular_and_pedantic_calls(suite):
             md = json.loads(Path(uri.removeprefix("file://")).read_text())["metadata"]
             assert md["benchx_synchronization"] == ("per-call" if meter else "none")
             assert md.get("benchx_meter") == meter
+            protocol = doc["coordinates"]["protocol"]
+            assert doc["producer"]["mapping_version"] == "pytest-on-pyperf/v2"
+            assert protocol["synchronization"] == md["benchx_synchronization"]
+            assert protocol.get("meter") == meter
+            assert protocol["timer"] == "perf_counter"
+            assert protocol["pytest_benchmark"]["benchmark_version"]
 
 
 def test_a_custom_meter_uses_the_test_module_and_skips_do_not_resolve(suite):
@@ -545,7 +551,9 @@ def test_a_custom_meter_uses_the_test_module_and_skips_do_not_resolve(suite):
     flags = ["--processes", "1", "--values", "1", "--warmups", "0", "--loops", "2"]
     assert cli.main([*PB, "--run-key", "hook", "--no-ingest", *flags]) == cli.EXIT_OK
     found = results(suite, "hook")
-    assert found[(f"{FILE}::test_registered", "{}")]["measurement"]["status"] == "success"
+    registered = found[(f"{FILE}::test_registered", "{}")]
+    assert registered["measurement"]["status"] == "success"
+    assert registered["coordinates"]["protocol"]["meter"] == "lab:wait"
     missing = found[(f"{FILE}::test_missing", "{}")]
     assert missing["measurement"]["status"] == "skipped"
     unknown = found[(f"{FILE}::test_unknown", "{}")]

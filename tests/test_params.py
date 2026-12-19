@@ -13,6 +13,20 @@ from benchx.adapters import asv_runtime, base
 from benchx.adapters import benchx_params as params
 
 
+def test_timing_metadata_records_the_clock_and_only_the_meters_name():
+    class Clock:
+        def __call__(self):
+            return 0
+
+    meter = SimpleNamespace(name="lab:stream", sync=lambda value: None, handle=object())
+    assert params.timing_metadata(meter, Clock()) == {
+        "benchx_timer": f"{Clock.__module__}.{Clock.__qualname__}",
+        "benchx_synchronization": "per-call",
+        "benchx_meter": "lab:stream",
+    }
+    assert params.timing_metadata(None) == {"benchx_timer": "perf_counter", "benchx_synchronization": "none"}
+
+
 def test_stable_repr_drops_a_default_address_and_nothing_else():
     class Plain:
         pass
