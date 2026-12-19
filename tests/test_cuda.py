@@ -46,11 +46,17 @@ def test_cupy_waits_for_the_captured_non_default_stream(cupy):
             with stream:
                 meter = params.resolve_meter("bx:cupy")
                 x = cupy.ones((64, 64), dtype=cupy.float32)
-                result = x @ x
-                ready = stream.record()
-            # The captured stream still owns the work after leaving its context.
+                stream.synchronize()
+
+            def matmul(x, stream):
+                with stream:
+                    return x @ x, stream.record()
+
+            # Each call leaves the captured stream before the meter waits.
             assert cupy.cuda.get_current_stream() != stream
-            meter.sync(None)
+            run = params.timed_loop(matmul, (x, stream), meter=meter)
+            run(3)
+            result, ready = run.last
             assert ready.done and result.device.id == index
             assert float(result[0, 0]) == 64
 
@@ -59,12 +65,20 @@ def test_torch_waits_on_the_current_cuda_device(torch):
     for index in range(min(torch.cuda.device_count(), 2)):
         with torch.cuda.device(index):
             meter = params.resolve_meter("bx:torch-cuda")
-            with torch.cuda.stream(torch.cuda.Stream()):
-                x = torch.ones((64, 64), device="cuda")
-                result = x @ x
-                ready = torch.cuda.Event()
-                ready.record()
-            meter.sync(None)
+            stream = torch.cuda.Stream()
+            x = torch.ones((64, 64), device="cuda")
+            torch.cuda.synchronize()
+
+            def matmul(x, stream):
+                with torch.cuda.stream(stream):
+                    result = x @ x
+                    ready = torch.cuda.Event()
+                    ready.record()
+                    return result, ready
+
+            run = params.timed_loop(matmul, (x, stream), meter=meter)
+            run(3)
+            result, ready = run.last
             assert ready.query() and result.device.index == index
             assert result[0, 0].item() == 64
 
@@ -76,7 +90,9 @@ def test_jax_waits_for_the_leaves_of_a_cuda_result(jax):
     for device in jax.devices("cuda")[:2]:
         with jax.default_device(device):
             x = jnp.ones((64, 64), dtype=jnp.float32)
-            result = {"products": [x @ x, (x * x,)]}
-            meter.sync(result)
+            x.block_until_ready()
+            run = params.timed_loop(lambda x: {"products": [x @ x, (x * x,)]}, (x,), meter=meter)
+            run(3)
+            result = run.last
             assert all(a.is_ready() and a.devices() == {device} for a in jax.tree.leaves(result))
             assert float(result["products"][0][0, 0]) == 64

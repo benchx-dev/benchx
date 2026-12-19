@@ -127,14 +127,17 @@ def resolve_meter(choice, module=None):
     raise ValueError(f"unknown meter {choice!r}")
 
 
-def timed_loop(func, args=(), timer=time.perf_counter, keep_gc=False, kwargs=None):
+def timed_loop(func, args=(), timer=time.perf_counter, keep_gc=False, kwargs=None, *, meter=None):
     """pyperf's `time_func(loops)` for `func(*args, **kwargs)`: one clock reading before and one after a
     batch of calls, as pyperf's `bench_func` does, with the collector off while they run unless `keep_gc`.
     What the last call returned is `run.last`, set once the clock has stopped: the loop stores nothing
     at the other calls, so a very fast function reads no slower for it. The arguments are bound once with
-    `functools.partial`; a call without any is a plain call, which a `partial` would make slower."""
+    `functools.partial`; a call without any is a plain call, which a `partial` would make slower.
+    Choose the loop here so calls without a meter pay nothing per iteration for synchronization."""
     if args or kwargs:
         func = functools.partial(func, *args, **(kwargs or {}))
+    if meter is not None:
+        return _synchronized_loop(func, timer, keep_gc, meter.sync)
 
     def run(loops):
         local_func, local_timer = func, timer  # fast locals, as in pyperf's loop
@@ -159,6 +162,35 @@ def timed_loop(func, args=(), timer=time.perf_counter, keep_gc=False, kwargs=Non
                 gc.enable()
 
     run.last = None  # until a batch has run
+    return run
+
+
+def _synchronized_loop(func, timer, keep_gc, sync):
+    """Wait for each result before the next call, including the last before stopping the clock."""
+
+    def run(loops):
+        local_func, local_timer, wait = func, timer, sync
+        enabled = gc.isenabled()
+        if not keep_gc:
+            gc.disable()
+        try:
+            if loops == 1:
+                start = local_timer()
+            else:
+                calls = range(loops - 1)
+                start = local_timer()
+                for _ in calls:
+                    wait(local_func())  # release each intermediate result as soon as the wait finishes
+            value = local_func()
+            wait(value)
+            elapsed = local_timer() - start
+            run.last = value
+            return elapsed
+        finally:
+            if enabled:
+                gc.enable()
+
+    run.last = None
     return run
 
 
