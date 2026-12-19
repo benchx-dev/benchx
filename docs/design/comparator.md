@@ -191,9 +191,25 @@ that unit only, and the others are compared:
 | `sides` | all | every result can be named by the varying coordinate |
 | `two-sides` | all | exactly two sides |
 | `sides-agree` | all | one workload variant and quantity is one series among its successful attempts (§2.3); takes out that unit only |
+| `compatible-synchronization` (proposed) | `variants`, `revisions`, `environments` | one frequency per side and a compatible pair per unit |
 | `one-tree-per-side` | `revisions` | each side has one tree id, and the two differ |
 | `one-benchmark-tree` | `revisions`, `variants` | a separately recorded benchmark is one file on both sides and in every round (schema §5.5) |
 | `sides-differ` | `environments` | the sides differ in more than their label |
+
+**Timing guard.** With the [schema §5.5](benchmark-result-schema.md)
+overrides, check successful attempts before pooling rounds for any method.
+Require one frequency per side, then check the pair. Unknown frequencies require
+an exact match ([timing §8.3](benchmark-timing.md)). Missing and unsuccessful
+sides retain their existing status rules.
+
+| Baseline / contender | `none` | `per-call` | `per-batch` |
+|---|---|---|---|
+| `none` | Allow | Allow | Allow |
+| `per-call` | Allow | Allow | Refuse |
+| `per-batch` | Allow | Refuse | Allow |
+
+On failure, record `compatible-synchronization`, workload and quantity in
+`failed_invariants` with the frequencies in `detail`. Omit only that unit from `units`.
 
 A side that is not clean does not fail the run; it makes the comparison
 local-only (UC-03 §10). In history mode the selector checks that the target and
@@ -401,6 +417,19 @@ and self-describing. It records:
   for a unit whose results share none, §3); `attempts`, how each side's attempts
   ended; in history mode an `evidence` record; the outcome; and the caveats;
 - exclusions, failed invariants, missing targets, and every input.
+
+**Proposed timing warnings.** Check successful attempts across both sides and
+all rounds of each eligible run-mode unit.
+
+- Warn once for multiple distinct meter choices. Count `none` as one choice.
+  Exclude unreported legacy names from the count.
+- Warn once for different resource selections. Count an omitted selection as
+  “unreported” if any attempt reports one.
+
+Show the workload and each side’s values, including differing frequencies, in
+`caveats` as prominently as dirty-tree warnings. These warnings leave the verdict
+and `local_only` unchanged. They can apply even when `unmatched_differences` is
+empty ([timing §9.3](benchmark-timing.md)).
 
 A history unit's **evidence** records what the verdict rests on: the target, the
 reference in order, the ordering used, and the boundaries that truncated or joined
