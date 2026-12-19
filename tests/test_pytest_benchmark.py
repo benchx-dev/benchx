@@ -4,6 +4,7 @@ import json
 import os
 import re
 import textwrap
+from pathlib import Path
 
 import pytest
 
@@ -430,3 +431,125 @@ def test_runs_from_the_checkout(suite, capsys):
     assert cli.main([*PB, "--tree", str(suite), "--run-key", "w", "--no-ingest", *FAST]) == cli.EXIT_OK
     assert results(suite, "w")[(f"{FILE}::test_cwd", "{}")]["measurement"]["status"] == "success"
     assert not (suite / ".pytest_cache").exists()
+
+
+def test_xp_bench_selects_by_fixture_before_regular_and_pedantic_calls(suite):
+    # The four cases from benchmark-timing §6.3. Install stand-ins only in the
+    # target interpreter so this exercises discovery and real pyperf workers on CPU.
+    (suite / FILE).write_text(
+        textwrap.dedent("""
+        import sys
+        from types import ModuleType, SimpleNamespace
+        import pytest
+
+        events = []
+        def ones(shape, dtype):
+            assert shape == (256, 256) and dtype == "float32"
+            events.append("prepare")
+            return object()
+
+        def matmul(x, y):
+            assert x is y
+            events.append("call")
+            return x
+
+        def current_stream():
+            assert events == ["prepare"]
+            events.append("capture")
+            return SimpleNamespace(synchronize=lambda: events.append("wait"))
+
+        for name in ["numpy", "torch", "jax.numpy", "cupy"]:
+            module = sys.modules[name] = ModuleType(name)
+            module.ones, module.matmul, module.float32 = ones, matmul, "float32"
+        jax = sys.modules["jax"] = ModuleType("jax")
+        jax.numpy = sys.modules["jax.numpy"]
+        jax.block_until_ready = lambda result: events.append("wait")
+        sys.modules["cupy"].cuda = SimpleNamespace(get_current_stream=current_stream)
+
+        @pytest.fixture(params=["numpy", "torch", "jax.numpy", "cupy"])
+        def xp(request):
+            return pytest.importorskip(request.param)
+
+        @pytest.fixture
+        def xp_bench(benchmark, xp):
+            assert not events
+            meters = {"jax.numpy": "bx:jax", "cupy": "bx:cupy"}
+            benchmark.meter = meters.get(xp.__name__)
+            return benchmark
+
+        def check(xp):
+            setup = ["prepare", "capture"] if xp.__name__ == "cupy" else ["prepare"]
+            calls = ["call", "wait"] if xp.__name__ in ("jax.numpy", "cupy") else ["call"]
+            assert events == setup + calls * 9
+
+        def test_matmul(xp, xp_bench):
+            x = xp.ones((256, 256), dtype=xp.float32)
+            assert xp_bench(xp.matmul, x, x) is x
+            check(xp)
+
+        @pytest.fixture
+        def renamed(xp_bench):
+            return xp_bench
+
+        def test_pedantic(xp, renamed):
+            x = xp.ones((256, 256), dtype=xp.float32)
+            assert renamed.pedantic(xp.matmul, args=(x, x)) is x
+            check(xp)
+    """)
+    )
+    flags = ["--processes", "1", "--values", "2", "--warmups", "1", "--loops", "3"]
+    assert cli.main([*PB, "--run-key", "xp", "--no-ingest", *flags]) == cli.EXIT_OK
+    found = results(suite, "xp")
+    names = {"numpy": None, "torch": None, "jax.numpy": "bx:jax", "cupy": "bx:cupy"}
+    for test in ("test_matmul", "test_pedantic"):
+        for xp, meter in names.items():
+            doc = found[(f"{FILE}::{test}", json.dumps({"xp": repr(xp)}))]
+            assert doc["measurement"]["status"] == "success", doc["provenance"]["info"].get("message")
+            uri = next(a["uri"] for a in doc["provenance"]["artifacts"] if a["kind"] == "native-output")
+            md = json.loads(Path(uri.removeprefix("file://")).read_text())["metadata"]
+            assert md["benchx_synchronization"] == ("per-call" if meter else "none")
+            assert md.get("benchx_meter") == meter
+
+
+def test_a_custom_meter_uses_the_test_module_and_skips_do_not_resolve(suite):
+    (suite / FILE).write_text(
+        textwrap.dedent("""
+        import pytest
+
+        events = []
+        class Wait:
+            name = "lab:wait"
+            def sync(self, value):
+                assert value == 42
+                events.append("wait")
+
+        def benchx_register_meters(registry):
+            events.append("register")
+            registry.register(Wait())
+
+        def test_registered(benchmark):
+            benchmark.meter = "lab:wait"
+            assert benchmark(lambda: 42) == 42
+            assert events == ["register", "wait", "wait"]
+
+        def test_missing(benchmark):
+            benchmark.meter = "lab:unknown"
+            pytest.importorskip("no_such_array_backend")
+            benchmark(lambda: 42)
+
+        def test_unknown(benchmark):
+            benchmark.meter = "lab:unknown"
+            benchmark(lambda: 42)
+    """)
+    )
+    flags = ["--processes", "1", "--values", "1", "--warmups", "0", "--loops", "2"]
+    assert cli.main([*PB, "--run-key", "hook", "--no-ingest", *flags]) == cli.EXIT_OK
+    found = results(suite, "hook")
+    assert found[(f"{FILE}::test_registered", "{}")]["measurement"]["status"] == "success"
+    missing = found[(f"{FILE}::test_missing", "{}")]
+    assert missing["measurement"]["status"] == "skipped"
+    unknown = found[(f"{FILE}::test_unknown", "{}")]
+    assert unknown["measurement"]["reason"] == "harness.error"
+    assert "unknown meter" in unknown["provenance"]["info"]["message"]
+    for doc in (missing, unknown):
+        assert "synchronization" not in doc["coordinates"]["protocol"]

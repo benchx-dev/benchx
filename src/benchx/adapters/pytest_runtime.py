@@ -158,21 +158,39 @@ class Fixture:
     def __init__(self, runner, case, node, keep_gc=False):
         self._runner, self._case, self.used, self.done = runner, case, False, False
         self._keep_gc = keep_gc
+        self._module, self._meter = node.module, None
         self.requested = {}  # pedantic's precision, where it differs from pytest-benchmark's defaults
         self.name, self.group, self.extra_info, self.disabled = node.name, None, {}, False
+
+    @property
+    def meter(self):
+        return self._meter
+
+    @meter.setter
+    def meter(self, choice):
+        if self.used:
+            raise RuntimeError("set benchmark.meter before calling benchmark or benchmark.pedantic")
+        self._meter = choice
+
+    def _start(self):
+        """Freeze the fixture's choice before making any timing callbacks."""
+        if self.used:
+            raise RuntimeError("the benchmark fixture can only be used once per test")
+        self.used = True
+        meter = params_.resolve_meter(self._meter, self._module)
+        self._runner.metadata.update(params_.timing_metadata(meter))
+        return meter
 
     def _time(self, time_func):
         """Hand `time_func` to pyperf; what the function last returned (`time_func.last`), which
         pytest-benchmark returns."""
-        if self.used:
-            raise RuntimeError("the benchmark fixture can only be used once per test")
-        self.used = True
         self._runner.bench_time_func(self._case, time_func)
         self.done = True  # not before: a skip raised in the function leaves pyperf with nothing timed
         return time_func.last
 
     def __call__(self, function, /, *args, **kwargs):
-        return self._time(params_.timed_loop(function, args, keep_gc=self._keep_gc, kwargs=kwargs))
+        meter = self._start()
+        return self._time(params_.timed_loop(function, args, keep_gc=self._keep_gc, kwargs=kwargs, meter=meter))
 
     def pedantic(
         self, target, args=(), kwargs=None, setup=None, teardown=None, rounds=1, warmup_rounds=0, iterations=1
@@ -185,6 +203,7 @@ class Fixture:
         kwargs = kwargs or {}
         if setup is None and teardown is None:
             return self(target, *args, **kwargs)
+        meter = self._start()
         # pyperf grows `loops` until what time_func returns reaches its min_time: in its calibrating
         # workers, whose values are not kept, setup and teardown count too, or a slow setup around a
         # fast call would run for hours.
@@ -197,10 +216,12 @@ class Fixture:
                 if made and (args or kwargs):  # as pytest-benchmark does
                     raise TypeError("Can't use `args` or `kwargs` if `setup` returns the arguments.")
                 call_args, call_kwargs = made if made else (args, kwargs)
-                timed = params_.timed_loop(target, call_args, keep_gc=self._keep_gc, kwargs=call_kwargs)
-                total += timed(1)  # not around setup and teardown
-                if teardown is not None:
-                    teardown(*call_args, **call_kwargs)
+                timed = params_.timed_loop(target, call_args, keep_gc=self._keep_gc, kwargs=call_kwargs, meter=meter)
+                try:
+                    total += timed(1)  # not around setup and teardown
+                finally:
+                    if teardown is not None:
+                        teardown(*call_args, **call_kwargs)
             time_func.last = timed.last
             return time.perf_counter() - started if calibrating else total
 

@@ -2,6 +2,7 @@
 coverage does not reach, so its listing and its worker are exercised here with a stand-in pyperf
 runner that calls the timing function once."""
 
+import functools
 import json
 import sys
 import textwrap
@@ -110,6 +111,7 @@ class Runner:
     """pyperf's Runner, as far as the fixture uses it."""
 
     def __init__(self, calibrating=None):
+        self.metadata = {}
         args = {"calibrate_loops": False, "recalibrate_loops": False}
         if calibrating:
             args[calibrating] = True
@@ -278,3 +280,104 @@ def test_the_projects_configuration_and_other_plugins_are_not_read(root, tmp, mo
     code, timed, skipped = case(root, "test_other_markers", tmp)
     assert code == 0 and skipped is None and len(timed) == 1
     assert not (root / ".coverage").exists() and not (root / ".pytest_cache").exists()
+
+
+def _fixture(runner, **module):
+    node = types.SimpleNamespace(name="test_case", module=types.SimpleNamespace(**module))
+    return rt.Fixture(runner, "test_case", node)
+
+
+@pytest.mark.parametrize("pedantic", [False, True])
+@pytest.mark.parametrize("keywords", [False, True])
+def test_fixture_freezes_the_choice_and_preserves_the_target_result(pedantic, keywords):
+    calls, waits = [], []
+
+    def target(**kwargs):
+        calls.append((kwargs, object()))
+        return calls[-1][1]
+
+    runner = Runner()
+    benchmark = _fixture(runner)
+    assert benchmark.meter is None
+    benchmark.meter = types.SimpleNamespace(name="lab:example", sync=lambda value: waits.append(value))
+    kwargs = {"meter": "for the target"} if keywords else {}
+    result = benchmark.pedantic(target, kwargs=kwargs) if pedantic else benchmark(target, **kwargs)
+    assert calls == [(kwargs, waits[0]), (kwargs, waits[1])]
+    assert result is waits[-1]
+    assert runner.metadata == {
+        "benchx_meter": "lab:example",
+        "benchx_synchronization": "per-call",
+        "benchx_timer": "perf_counter",
+    }
+    with pytest.raises(RuntimeError, match="set benchmark.meter before"):
+        benchmark.meter = None
+
+
+@pytest.mark.parametrize("calibrating", [None, "calibrate_loops", "recalibrate_loops"])
+def test_pedantic_waits_on_the_current_setup_before_teardown(monkeypatch, calibrating):
+    events = []
+    ticks = 0
+    active = None
+
+    def clock():
+        return ticks
+
+    def register(registry):
+        events.append("register")
+        registry.register(types.SimpleNamespace(name="lab:live", sync=wait))
+
+    def setup():
+        nonlocal ticks, active
+        ticks += 100
+        events.append("setup")
+        active = object()
+        return (active,), {"meter": "user"}
+
+    def target(handle, *, meter):
+        nonlocal ticks
+        assert handle is active and meter == "user"
+        ticks += 2
+        events.append("call")
+        return handle
+
+    def wait(value):
+        nonlocal ticks
+        assert value is active
+        ticks += 3
+        events.append("wait")
+
+    def teardown(handle, *, meter):
+        nonlocal ticks
+        assert handle is active and meter == "user"
+        ticks += 200
+        events.append("teardown")
+
+    monkeypatch.setattr(rt, "time", types.SimpleNamespace(perf_counter=clock))
+    monkeypatch.setattr(rt.params_, "timed_loop", functools.partial(rt.params_.timed_loop, timer=clock))
+    runner = Runner(calibrating)
+    benchmark = _fixture(runner, benchx_register_meters=register)
+    benchmark.meter = "lab:live"
+    assert benchmark.pedantic(target, setup=setup, teardown=teardown) is active
+    assert events == ["register"] + ["setup", "call", "wait", "teardown"] * 2
+    assert runner.timed == [("test_case", 610 if calibrating else 10)]
+
+
+def test_pedantic_tears_down_after_a_wait_raises():
+    def fail(value):
+        raise ValueError("wait failed")
+
+    events = []
+    benchmark = _fixture(Runner())
+    benchmark.meter = types.SimpleNamespace(name="lab:wait", sync=fail)
+    with pytest.raises(ValueError, match="wait failed"):
+        benchmark.pedantic(lambda: None, teardown=lambda: events.append("teardown"))
+    assert not benchmark.done and events == ["teardown"]
+
+
+def test_an_unknown_meter_fails_before_pedantic_setup():
+    runner = Runner()
+    benchmark = _fixture(runner)
+    benchmark.meter = "lab:unknown"
+    with pytest.raises(ValueError, match="unknown meter"):
+        benchmark.pedantic(lambda: None, setup=lambda: pytest.fail("setup called"))
+    assert runner.timed == [] and runner.metadata == {}
