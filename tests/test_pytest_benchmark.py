@@ -561,3 +561,28 @@ def test_a_custom_meter_uses_the_test_module_and_skips_do_not_resolve(suite):
     assert "unknown meter" in unknown["provenance"]["info"]["message"]
     for doc in (missing, unknown):
         assert "synchronization" not in doc["coordinates"]["protocol"]
+
+
+def test_unversioned_test_preserves_timing_and_reports_mapping_errors_before_stderr():
+    metadata = {
+        "name": "test_case",
+        "unit": "second",
+        "benchx_synchronization": "per-call",
+        "benchx_timer": "perf_counter",
+    }
+    native = {
+        "benchx_pytest": {"benchmark": {}},
+        "metadata": metadata,
+        "benchmarks": [{"runs": [{"values": [0.1]}]}],
+    }
+    run = {"native": native, "timed_out": False, "exit_status": 0, "stderr": "benchx: unrelated message"}
+    (out,) = pytestbench.translate("test_case", ["wall-time"], run, 1)
+    assert out["measurement"] == {"status": "error", "reason": "adapter.mapping-failed"}
+    assert "benchx_meter" in out["info"]["message"]
+    assert pytestbench.case_protocol({}, run, "test_case") == {}
+    metadata["benchx_meter"] = "lab:wait"
+    assert pytestbench.case_protocol({}, run, "test_case") == {
+        "timer": "perf_counter",
+        "synchronization": "per-call",
+        "meter": "lab:wait",
+    }
