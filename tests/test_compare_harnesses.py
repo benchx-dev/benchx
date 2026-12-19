@@ -735,14 +735,16 @@ def test_variants_asv_cases_are_split_by_value_under_their_module_qualified_name
     asv, env = adapters.get("asv"), dict(os.environ)
     runnable = asv.locate(tree, "benchmarks", env)
     cases = asv.list_cases(runnable, None, env)
-    by_value, without = session._split_cases(asv, runnable, cases, "role")
+    workloads = {case: asv.workload(case, runnable) for case in cases}
+    by_value, without = session._split_cases(workloads, "role")
     assert without == ["trunc.time_other"]  # it has no `role`: it runs on neither side
     assert by_value == {
-        "'baseline'": ["trunc.time_truncate('baseline')"],
-        "'variant'": ["trunc.time_truncate('variant')"],
+        "'baseline'": ["trunc.time_truncate-0"],
+        "'variant'": ["trunc.time_truncate-1"],
     }
-    for value, names in by_value.items():  # each side's filter selects exactly that side's cases
-        selected = asv.list_cases(runnable, harnesses.exact_filter(names, harnesses.PARENTHESIZED), env)
+    filters = {value: harnesses.ASV.variant_filter(ids, runnable) for value, ids in by_value.items()}
+    for value, pattern in filters.items():
+        selected = asv.list_cases(runnable, pattern, env)
         assert [asv.workload(case, runnable) for case in selected] == [("trunc.time_truncate", {"role": value})]
 
 
