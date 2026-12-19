@@ -17,19 +17,26 @@ from . import identity
 from .core import canonical
 from .evidence import COLUMNS, CompareError, Evidence, Row, Selection, Selector, result_ref, slot_schedule
 from .key import escape, get
-from .projection import Projection, axis_order, declared_workload, estimate, said, values
+from .projection import Projection, axis_order, declared_workload, estimate, said, values, workload_label
 from .results import store_project
 from .snapshot import DIRTY_WARNINGS
 
 logger = logging.getLogger(__name__)
 
+# Run comparisons check timing after grouping. History still matches all three facts.
+_TIMING_PATHS = {
+    "/coordinates/protocol/synchronization": "ignore",
+    "/coordinates/protocol/meter": "ignore",
+    "/coordinates/resource_selection": "ignore",
+}
 PROFILES = {
     # UC-03: two subject trees from one run.
     "revisions": Projection(
         identity.POLICY_DATA,
         ["/provenance/subject_tree"],
-        profile="benchx/profile/revisions/v1",
-        invariants=["one-run", "two-sides", "one-tree-per-side", "one-benchmark-tree"],
+        profile="benchx/profile/revisions/v2",
+        paths=_TIMING_PATHS,
+        invariants=["one-run", "two-sides", "one-tree-per-side", "one-benchmark-tree", "compatible-synchronization"],
     ),
     # UC-04: one revision measured two ways. A side is what its subject
     # configuration, pinned components, and system are; the caller's label,
@@ -37,18 +44,18 @@ PROFILES = {
     "environments": Projection(
         identity.POLICY_DATA,
         ["/coordinates/subject/configuration", "/coordinates/subject/components", "/coordinates/environment/system"],
-        profile="benchx/profile/environments/v1",
-        paths={"/revision/key": "match", "/provenance/subject_tree": "match"},
-        invariants=["one-run", "two-sides", "sides-differ"],
+        profile="benchx/profile/environments/v2",
+        paths={**_TIMING_PATHS, "/revision/key": "match", "/provenance/subject_tree": "match"},
+        invariants=["one-run", "two-sides", "sides-differ", "compatible-synchronization"],
     ),
     # UC-02: one revision, one environment, two values of one workload parameter. Everything else
     # must agree, so the axis (the parameter) is added per comparison: see `profile_projection`.
     "variants": Projection(
         identity.POLICY_DATA,
         [],
-        profile="benchx/profile/variants/v1",
-        paths={"/revision/key": "match", "/provenance/subject_tree": "match"},
-        invariants=["one-run", "two-sides", "one-benchmark-tree"],
+        profile="benchx/profile/variants/v2",
+        paths={**_TIMING_PATHS, "/revision/key": "match", "/provenance/subject_tree": "match"},
+        invariants=["one-run", "two-sides", "one-benchmark-tree", "compatible-synchronization"],
     ),
 }
 # Profiles for which a failed attempt on either side leaves its unit without a verdict (UC-02 §10):
@@ -135,6 +142,45 @@ def _measurand(doc) -> bool:
 
 def _failed(invariant: str, detail: str, **where) -> dict:
     return {"invariant": invariant, **where, "detail": detail}
+
+
+# These mappings predate harness-added waits. A missing field from another
+# producer (or a newer mapping) establishes nothing about the frequency.
+_NO_WAIT_MAPPINGS = {
+    ("benchx/pyperf-adapter", "pyperf-to-benchx/v1"),
+    ("benchx/asv-adapter", "asv-on-pyperf/v1"),
+    ("benchx/asv-adapter", "asv-on-pyperf/v2"),
+    ("benchx/pytest-benchmark-adapter", "pytest-on-pyperf/v1"),
+}
+_FREQUENCIES = ("none", "per-call", "per-batch")
+
+
+def _frequency(doc: dict) -> str:
+    protocol = doc["coordinates"]["protocol"]
+    if "synchronization" in protocol:
+        value = protocol["synchronization"]
+        # Preserve unknowns exactly, including the distinction between an
+        # explicit legacy string, a JSON null and an absent field.
+        return value if value in _FREQUENCIES else _c(value)
+    producer = doc["producer"]
+    if (producer["name"], producer.get("mapping_version")) in _NO_WAIT_MAPPINGS:
+        return "none"
+    return "unreported"
+
+
+def _synchronization_problem(baseline, contender) -> str | None:
+    """Compatibility is pairwise. A common 'none' baseline cannot link two different waits."""
+    if not baseline or not contender:
+        return None  # missing or unsuccessful sides have their own status
+    a, b = ({_frequency(d) for d in docs} for docs in (baseline, contender))
+    if len(a) == len(b) == 1:
+        pair = a | b
+        if a == b or ("none" in pair and pair.issubset(_FREQUENCIES)):
+            return None
+        problem = "incompatible synchronization frequencies"
+    else:
+        problem = "multiple synchronization frequencies on one side"
+    return f"{problem} (baseline {', '.join(sorted(a))}, contender {', '.join(sorted(b))})"
 
 
 class RunProfile(Selector):
@@ -294,6 +340,7 @@ class RunProfile(Selector):
                 {
                     "quantity": quantity,
                     "docs": {base: [], contender: []},
+                    "succeeded": {base: [], contender: []},
                     "series": {},
                     "attempted": {},
                     "identities": [],
@@ -303,6 +350,7 @@ class RunProfile(Selector):
             fingerprint = projection.series_fingerprint(p, quantity, identity.MEDIAN)
             unit["attempted"][fingerprint] = None
             if d["measurement"]["status"] == "success":
+                unit["succeeded"][s].append(d)
                 unit["series"][fingerprint] = None
                 unit["identities"].append(p.identity)
         units, failed = [], []
@@ -323,6 +371,18 @@ class RunProfile(Selector):
                     )
                 )
                 continue
+            elif "compatible-synchronization" in projection.invariants:
+                succeeded = unit["succeeded"]
+                if problem := _synchronization_problem(succeeded[base], succeeded[contender]):
+                    failed.append(
+                        _failed(
+                            "compatible-synchronization",
+                            problem,
+                            workload=_workload(unit["docs"], projection.axis),
+                            quantity=quantity,
+                        )
+                    )
+                    continue
             units.append(unit)
         return units, failed
 
@@ -334,7 +394,7 @@ class RunProfile(Selector):
         if absent:
             quantity = next(d for docs in by_side.values() for d in docs)["measurement"]["quantity"]
             return Evidence(unit["series"], workload, quantity, ROLES, rows, missing=absent)
-        succeeded = {side: [d for d in by_side[side] if d["measurement"]["status"] == "success"] for side in by_side}
+        succeeded = unit["succeeded"]
         if unit.get("changed"):
             # As in `asv compare`: the results measure different code, so none is used, and nothing is said
             # about how they differ or what went wrong in them; the unit is only listed (comparator.md §3).
@@ -363,7 +423,9 @@ class RunProfile(Selector):
             ROLES,
             rows,
             unmatched_differences=tuple(_differences(projection, succeeded[base], succeeded[contender])),
-            caveats=tuple(_caveats(by_side, base, contender)),
+            caveats=tuple(
+                _caveats(by_side, base, contender) + _timing_caveats(workload, succeeded[base], succeeded[contender])
+            ),
             no_verdict=no_verdict,
         )
 
@@ -512,6 +574,43 @@ def _caveats(by_side, base, contender) -> list[str]:
                 if d["provenance"].get(flag) == "dirty":
                     found.add(f"{role}: {code}")
     return sorted(found)
+
+
+def _timing_caveats(workload: dict, baseline: list, contender: list) -> list[str]:
+    """Warn about variation across all successful attempts, even if both sides saw the same set."""
+    if not baseline or not contender:
+        return []
+    sides = (baseline, contender)
+    frequencies = [_frequency(docs[0]) for docs in sides]  # the guard established one per side
+
+    def describe(values):
+        parts = []
+        for role, seen, frequency in zip(ROLES, values, frequencies):
+            text = ", ".join(sorted(seen))
+            if frequencies[0] != frequencies[1] and text != frequency:
+                text += f" ({frequency})"
+            parts.append(f"{role} {text}")
+        return ", ".join(parts)
+
+    def meter(doc):
+        if _frequency(doc) == "none":
+            return "none"
+        name = doc["coordinates"]["protocol"].get("meter")
+        return _c(name) if isinstance(name, str) and name.strip() else "unreported"
+
+    def resource(doc):
+        selection = doc["coordinates"].get("resource_selection")
+        return _c(selection) if selection else "unreported"
+
+    label = workload_label(workload)
+    meters = [{meter(d) for d in docs} for docs in sides]
+    resources = [{resource(d) for d in docs} for docs in sides]
+    warnings = []
+    if len((meters[0] | meters[1]) - {"unreported"}) > 1:
+        warnings.append(f"Different meters for {label} ({describe(meters)})")
+    if len(resources[0] | resources[1]) > 1:
+        warnings.append(f"Different resource selections for {label} ({describe(resources)})")
+    return warnings
 
 
 def _differences(projection: Projection, a_docs, b_docs) -> list[str]:
