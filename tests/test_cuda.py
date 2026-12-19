@@ -4,8 +4,15 @@ The same contracts are tested without any accelerator packages in test_params
 and the adapter tests. Keep CUDA imports out of collection and out of those tests.
 """
 
+import json
+import os
+import sys
+import textwrap
+from pathlib import Path
+
 import pytest
 
+from benchx import cli
 from benchx.adapters import benchx_params as params
 
 
@@ -96,3 +103,36 @@ def test_jax_waits_for_the_leaves_of_a_cuda_result(jax):
             result = run.last
             assert all(a.is_ready() and a.devices() == {device} for a in jax.tree.leaves(result))
             assert float(result["products"][0][0, 0]) == 64
+
+
+def _run_cuda_case(tmp, monkeypatch, target, meter):
+    # The child interpreter is found on PATH. Use the same libraries as the fixture.
+    monkeypatch.setenv("PATH", str(Path(sys.executable).parent), prepend=os.pathsep)
+    flags = ["--processes", "1", "--values", "2", "--loops", "3", "--warmups", "1"]
+    assert cli.main(["bench", *target, "--no-project", "--no-ingest", "--run-key", "cuda", *flags]) == cli.EXIT_OK
+    out = tmp / "results" / "cuda"
+    (native,) = out.rglob("*.native.json")
+    md = json.loads(native.read_text())["metadata"]
+    assert md["benchx_meter"] == meter and md["benchx_synchronization"] == "per-call"
+    (result,) = out.glob("*wall-time*.json")
+    measurement = json.loads(result.read_text())["measurement"]
+    assert measurement["status"] == "success" and len(measurement["observations"]) == 2
+
+
+def test_pyperf_worker_waits_for_a_jax_numpy_tree_on_cuda(tmp, monkeypatch, jax):
+    (tmp / "suite.py").write_text(
+        textwrap.dedent("""
+        import jax
+        import jax.numpy as jnp
+
+        with jax.default_device(jax.devices("cuda")[0]):
+            x = jnp.ones((64, 64), dtype=jnp.float32).block_until_ready()
+
+        def bench_square(n):
+            return {"squares": [x * x, x @ x], "size": n}
+
+        bench_square.params = [64]
+        bench_square.meter_for = lambda n: "bx:jax"
+    """)
+    )
+    _run_cuda_case(tmp, monkeypatch, ["suite.py"], "bx:jax")

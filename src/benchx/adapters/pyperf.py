@@ -204,6 +204,8 @@ sys.modules["benchx_suite"] = module
 spec.loader.exec_module(module)
 found = []
 for name, func in sorted(vars(module).items()):
+    if name == "benchx_register_meters":
+        continue  # a suite hook, even when the case filter matches every function
     if callable(func) and getattr(func, "__module__", None) == "benchx_suite" and not name.startswith("_"):
         info = {"name": name, "params": [], "param_names": []}
         try:
@@ -323,17 +325,20 @@ spec.loader.exec_module(params)
 runner = pyperf.Runner()
 runner.parse_args()
 runner.metadata[{digest_key!r}] = _DIGEST
-if runner.args.worker:
-    # Only the allowlisted names: the digest above covers the whole environment,
-    # the file is shared, and CI environments carry secrets.
-    Path({worker_env!r}).write_text(json.dumps({{k: _ENV[k] for k in {env_names!r} if k in _ENV}}, sort_keys=True, indent=1))
+if not runner.args.worker:
+    runner.bench_time_func({case!r}, lambda loops: 0.0)  # the manager only spawns workers
+    sys.exit(0)
+
+# Only the allowlisted names: the digest above covers the whole environment,
+# the file is shared, and CI environments carry secrets.
+Path({worker_env!r}).write_text(json.dumps({{k: _ENV[k] for k in {env_names!r} if k in _ENV}}, sort_keys=True, indent=1))
 
 sys.path[:0] = [{module_dir!r}, {root!r}]
 spec = importlib.util.spec_from_file_location("benchx_suite", {module!r})
 module = importlib.util.module_from_spec(spec)
 sys.modules["benchx_suite"] = module
 spec.loader.exec_module(module)
-if runner.args.worker and {project!r}:  # after the suite's own imports, before any timing
+if {project!r}:  # after the suite's own imports, before any timing
     Path({facts!r}).write_text(json.dumps({{"project": params.installed({project!r})}}))
 func = getattr(module, {function!r})
 index = {index!r}
@@ -341,7 +346,9 @@ args = ()
 if index is not None:
     values, _, _ = params.normalize(getattr(func, "params", []), getattr(func, "param_names", []))
     args = params.combination(values, index)
-runner.bench_time_func({case!r}, params.timed_loop(func, args, keep_gc={keep_gc!r}))
+meter = params.resolve_meter(params.meter_choice([func], args), module)
+runner.metadata.update(params.timing_metadata(meter))
+runner.bench_time_func({case!r}, params.timed_loop(func, args, keep_gc={keep_gc!r}, meter=meter))
 """
 
 

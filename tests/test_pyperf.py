@@ -615,3 +615,108 @@ def test_the_orders_gc_enabled_leaves_the_collector_as_found(tmp, tree):
     assert outcome(off)["status"] == "error"  # off by default, so this function saw it off
     assert outcome(on)["status"] == "success"
     assert on["coordinates"]["protocol"]["gc"] == "enabled"
+
+
+def test_worker_selects_from_live_values_and_registers_only_a_custom_name(tmp, tree):
+    events = tmp / "events"
+    (tree / "mod.py").write_text(
+        textwrap.dedent(f"""
+        from types import SimpleNamespace
+        def _note(event):
+            with open({str(events)!r}, "a") as out:
+                out.write(event)
+
+        def _wait(value):
+            assert value is result
+            _note("w")
+
+        result = object()
+        direct = SimpleNamespace(name="lab:direct", sync=_wait)
+
+        def benchx_register_meters(registry):
+            _note("r")
+            registry.register(SimpleNamespace(name="lab:registered", sync=_wait))
+
+        def _select(backend, n):
+            assert backend is live
+            _note("s")
+            return "lab:registered" if n == 1 else None
+
+        def bench_grid(backend, n):
+            _note("c")
+            return result
+        live = {{"backend": "test"}}
+        bench_grid.params = [[live], [1, 2]]
+        bench_grid.param_names = ["renamed", "other"]
+        bench_grid.meter_for = _select
+
+        def bench_fixed():
+            _note("c")
+            return result
+        bench_fixed.meter = direct
+    """)
+    )
+    env = dict(os.environ)
+    runnable = adapter.locate(tree, "mod.py", env)
+    cases = adapter.list_cases(runnable, ".*", env)
+    assert cases == ["bench_fixed", "bench_grid-0", "bench_grid-1"]
+    assert not events.exists()  # discovery calls neither the selector nor the hook
+    _, invocation = adapter.protocol(PRECISION)
+    for case, name, setup in zip(cases, ["lab:direct", "lab:registered", None], ["", "sr", "s"]):
+        events.write_text("")
+        run = adapter.run_case(runnable, case, invocation, env, 60, tmp / f"{case}.native.json")
+        assert run["exit_status"] == 0, run["stderr"]
+        # Two workers, one warmup and two values each, fifty calls each time.
+        assert events.read_text() == (setup + ("cw" if name else "c") * 150) * 2
+        md = run["native"]["metadata"]
+        assert md["benchx_timer"] == "perf_counter"
+        assert md["benchx_synchronization"] == ("per-call" if name else "none")
+        assert md.get("benchx_meter") == name
+
+
+def test_a_parameterless_selector_runs_in_calibration_workers_too(tmp, tree):
+    events = tmp / "events"
+    (tree / "mod.py").write_text(
+        textwrap.dedent(f"""
+        from types import SimpleNamespace
+        def _note(event):
+            with open({str(events)!r}, "a") as out:
+                out.write(event)
+        def _choose():
+            _note("s")
+            return SimpleNamespace(name="lab:wait", sync=lambda value: _note("w"))
+        def f():
+            _note("c")
+        f.meter_for = _choose
+    """)
+    )
+    _, _, run = _case_run(
+        tmp, tree, ["--processes", "1", "--values", "2", "--warmups", "1", "--min-time", "0.001"], "f"
+    )
+    native = run["native"]
+    assert run["exit_status"] == 0, run["stderr"]
+    runs = adapter._runs(native, adapter._benchmark(native, "f"))
+    assert any("calibrate_loops" in md for _, md in runs)
+    assert all(md["benchx_meter"] == "lab:wait" for _, md in runs)
+    # Even the calibration worker selects once and waits for every call.
+    assert re.fullmatch(r"(?:s(?:cw)+){" + str(len(runs)) + "}", events.read_text())
+
+
+@pytest.mark.parametrize("failure", ["selection", "wait"])
+def test_meter_failures_are_case_errors(tmp, tree, failure):
+    (tree / "mod.py").write_text(
+        textwrap.dedent("""
+        def f():
+            return 10
+
+        class Meter:
+            name = "lab:bad"
+            def sync(self, value):
+                raise ValueError("wait failed")
+    """)
+        + ("f.meter = 'lab:unknown'" if failure == "selection" else "f.meter = Meter()")
+    )
+    (doc,) = run_order(tmp, pyperf_order(tree, "error"), "error")
+    assert outcome(doc) == {"status": "error", "reason": "harness.error"}
+    assert ("unknown meter" if failure == "selection" else "wait failed") in doc["provenance"]["info"]["message"]
+    assert "synchronization" not in doc["coordinates"]["protocol"]

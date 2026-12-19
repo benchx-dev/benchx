@@ -127,6 +127,17 @@ def resolve_meter(choice, module=None):
     raise ValueError(f"unknown meter {choice!r}")
 
 
+def timing_metadata(meter, timer=time.perf_counter):
+    """Worker evidence for pyperf. Its own `timer` describes the host clock pyperf uses."""
+    clock = "perf_counter"
+    if timer is not time.perf_counter:
+        named = timer if getattr(timer, "__qualname__", None) else type(timer)
+        clock = f"{named.__module__}.{named.__qualname__}"
+    if meter is None:
+        return {"benchx_timer": clock, "benchx_synchronization": "none"}
+    return {"benchx_timer": clock, "benchx_synchronization": "per-call", "benchx_meter": meter.name}
+
+
 def timed_loop(func, args=(), timer=time.perf_counter, keep_gc=False, kwargs=None, *, meter=None):
     """pyperf's `time_func(loops)` for `func(*args, **kwargs)`: one clock reading before and one after a
     batch of calls, as pyperf's `bench_func` does, with the collector off while they run unless `keep_gc`.
