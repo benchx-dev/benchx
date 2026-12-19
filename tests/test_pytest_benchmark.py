@@ -12,6 +12,7 @@ pytest.importorskip("pyperf")
 
 from benchx import bench, cli, core, harnesses
 from benchx.adapters import pytestbench
+from conftest import git
 
 CONFTEST = textwrap.dedent("""
     import pytest
@@ -383,10 +384,134 @@ def test_a_test_whose_parameters_have_the_same_repr_is_left_out(suite, capsys):
     assert list(results(suite, "s")) == [(f"{FILE}::test_other", "{}")]
 
 
-def test_variants_is_refused(suite, capsys):
-    argv = ["compare", str(suite), "--profile", "variants", "--adapter", "pytest-benchmark", "--suite", "benchmarks"]
-    assert cli.main([*argv, "--rounds", "1"]) == cli.EXIT_REFUSED
-    assert "does not support pytest-benchmark" in capsys.readouterr().err
+def variants_command(suite, source, path="benchmarks"):
+    (suite / FILE).write_text(textwrap.dedent(source))
+    git(suite, "init", "-q")
+    git(suite, "add", "benchmarks")
+    git(suite, "commit", "-qm", "suite")
+    target = ["compare", ".", "--profile", "variants", "--adapter", "pytest-benchmark", "--suite", path]
+    flags = ["--processes", "1", "--values", "2", "--loops", "5", "--warmups", "0"]
+    return [*target, *flags, "--rounds", "2", "--min-rounds", "2", "--run-key", "v", "--no-ingest", "--json"]
+
+
+def test_variants_infers_the_parameter_and_runs_only_the_selected_node_ids(suite, capsys):
+    argv = variants_command(
+        suite,
+        """
+        import pytest
+
+        ids = [getattr(pytest, "HIDDEN_PARAM", "first"), "a+b?", "third"]
+
+        @pytest.mark.parametrize("role", ["z", "a", "omit"], ids=ids)
+        def test_role(benchmark, role):
+            benchmark(sum, range(100))
+
+        def test_other(benchmark):
+            pytest.fail("no role")
+        """,
+        path=FILE,
+    )
+    assert cli.main([*argv, "--exclude", "third"]) == cli.EXIT_OK
+    captured = capsys.readouterr()
+    assert "varying: role (the only parameter)" in captured.err
+    assert f"not run on either side (no parameter role): {FILE}::test_other" in captured.err
+    doc = json.loads(captured.out)
+    assert not core.check(doc, "comparison-document") and not doc["failed_invariants"]
+    assert (doc["sides"]["baseline"], doc["sides"]["contender"]) == ("'z'", "'a'")
+    (unit,) = doc["units"]
+    assert unit["workload"] == {"name": f"{FILE}::test_role"}
+    assert unit["details"]["rounds"] == 2
+    # A hidden id looks like a bare name. Expanding it to every parametrization
+    # would run both sides and even bring back the excluded third value.
+    out = suite / "results" / "v"
+    measured = [json.loads(p.read_text()) for p in out.glob("*wall-time*.json")]
+    assert sorted((d["procedure"]["slot"], d["coordinates"]["workload"]["parameters"]["role"]) for d in measured) == [
+        (0, "'z'"),
+        (1, "'a'"),
+        (2, "'a'"),
+        (3, "'z'"),
+    ]
+    read = ["compare", "--run-key", "v", "--profile", "variants", "--baseline", "'z'", "--min-rounds", "2"]
+    assert cli.main([*read, "--json", "--results", str(out)]) == cli.EXIT_OK
+    assert json.loads(capsys.readouterr().out) == doc
+
+
+def test_variants_uses_fixture_values_and_keeps_other_parameters_separate(suite, capsys):
+    argv = variants_command(
+        suite,
+        """
+        import pytest
+
+        @pytest.fixture(params=["list", "tuple"], ids=["first", "second"])
+        def impl(request):
+            return {"list": list, "tuple": tuple}[request.param]
+
+        class TestCopy:
+            @pytest.mark.parametrize("n", [10, 100])
+            def test_copy(self, benchmark, impl, n):
+                benchmark(impl, range(n))
+        """,
+    )
+    assert cli.main([*argv, "--vary", "impl", "--baseline", "'tuple'"]) == cli.EXIT_OK
+    doc = json.loads(capsys.readouterr().out)
+    assert not doc["failed_invariants"] and not doc["missing"]
+    assert (doc["sides"]["baseline"], doc["sides"]["contender"]) == ("'tuple'", "'list'")
+    assert [u["workload"] for u in doc["units"]] == [
+        {"name": f"{FILE}::TestCopy::test_copy", "parameters": {"n": n}} for n in ("10", "100")
+    ]
+    assert all(u["details"]["rounds"] == 2 for u in doc["units"])
+
+
+def test_variants_uses_collected_pairs_without_filling_in_a_product(suite, capsys):
+    argv = variants_command(
+        suite,
+        """
+        import pytest
+
+        @pytest.mark.parametrize(("role", "n"), [("a", 10), ("b", 10), ("a", 20)])
+        def test_sparse(benchmark, role, n):
+            benchmark(sum, range(n))
+        """,
+    )
+    assert cli.main([*argv, "--vary", "role"]) == cli.EXIT_OK
+    doc = json.loads(capsys.readouterr().out)
+    assert not doc["failed_invariants"]
+    (unit,) = doc["units"]
+    assert unit["workload"]["parameters"] == {"n": "10"}
+    (missing,) = doc["missing"]
+    assert missing["side"] == "contender" and missing["workload"]["parameters"] == {"n": "20"}
+
+
+@pytest.mark.parametrize(
+    "flags, message",
+    [
+        ([], "several workload parameters"),
+        (["--vary", "other"], "no selected benchmark declares a parameter 'other'"),
+        (["--vary", "role"], "must take the same two values of role"),
+        (["--vary", "role", "--filter", "first"], "must take the same two values of role"),
+        (["--vary", "role", "--filter", "test_pair|first"], "must take the same two values of role"),
+        (["--vary", "role", "--exclude", "third", "--baseline", "first"], "use one of: 'a', 'b'"),
+    ],
+)
+def test_variants_refuses_invalid_selections_before_running(suite, capsys, flags, message):
+    argv = variants_command(
+        suite,
+        """
+        import pytest
+
+        @pytest.mark.parametrize("role", ["a", "b", "c"], ids=["first", "second", "third"])
+        @pytest.mark.parametrize("n", [1, 2])
+        def test_roles(benchmark, role, n):
+            pytest.fail("should not run")
+
+        @pytest.mark.parametrize("role", ["a", "b"], ids=["first", "second"])
+        def test_pair(benchmark, role):
+            pytest.fail("should not run")
+        """,
+    )
+    assert cli.main([*argv, *flags]) == cli.EXIT_REFUSED
+    assert message in capsys.readouterr().err
+    assert not (suite / "results" / "v" / "orders").exists()
 
 
 def test_the_tree(suite):

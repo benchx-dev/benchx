@@ -122,7 +122,8 @@ def infer_parameter(documents, run_key) -> str:
     )
     if not names:
         raise CompareError(
-            "nothing to vary: no workload parameter in the results (declare one in `params`/`param_names`)"
+            "nothing to vary: no workload parameter in the results "
+            "(declare one with `params`/`param_names` or parametrize a pytest test or fixture)"
         )
     if len(names) > 1:
         raise CompareError(f"several workload parameters ({', '.join(names)}): give --vary NAME")
@@ -226,8 +227,8 @@ class RunProfile(Selector):
                 )
             elif profile == "variants":
                 detail = (
-                    f"a result has no workload parameter {parameter}: declare it in the benchmark's "
-                    "`params`/`param_names`"
+                    f"a result has no workload parameter {parameter}: declare it with "
+                    "`params`/`param_names` or parametrize a pytest test or fixture"
                 )
             else:
                 detail = (
