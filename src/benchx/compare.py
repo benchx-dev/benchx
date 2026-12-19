@@ -25,17 +25,32 @@ UNSCHEDULED = {"not-alternating": "sides-did-not-alternate", "absent": "sides-no
 
 
 def compare(
-    documents, *, run_key, profile, baseline, label=None, parameter=None, method=methods.DEFAULT, **config
+    documents,
+    *,
+    run_key,
+    profile,
+    baseline,
+    label=None,
+    parameter=None,
+    identity_paths=None,
+    method=methods.DEFAULT,
+    **config,
 ) -> dict:
     """Two sides of one run under a method. `label` names the sides of `environments`, and
-    `parameter` those of `variants`. Any other keyword is the method's configuration, such
-    as `k` and `min_rounds` for the default. The comparator's contract is about its result (the same
+    `parameter` those of `variants`; `identity_paths` are the project's roles for facts. Any other
+    keyword is the method's configuration, such as `k` and `min_rounds` for the default. The comparator's contract is about its result (the same
     inputs give the same document), which logging does not touch: this logs the inputs, then the
     outcome from the document, so that every return path gets its records."""
     chosen = methods.get(method)
     configuration = _configure(chosen, config)
     selection = RUN_PROFILE.select(
-        documents, run_key=run_key, profile=profile, baseline=baseline, label=label, parameter=parameter
+        documents,
+        run_key=run_key,
+        profile=profile,
+        baseline=baseline,
+        label=label,
+        parameter=parameter,
+        identity_paths=identity_paths,
     )
     doc = evaluate(selection, chosen, configuration)
     _log_outcome(doc, documents, chosen, configuration, asked=baseline)

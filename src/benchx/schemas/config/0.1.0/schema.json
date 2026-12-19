@@ -102,6 +102,14 @@
         "min_rounds": { "type": "integer", "minimum": 1, "default": 4 }
       }
     },
+    "identity_policy": {
+      "description": "The project's roles for facts, over the implementation's identity policy (benchmark-result-schema.md §4.3); series and comparisons use them. A comparison profile's own roles still win. Changing a role renames the policy, so its series start again.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "paths": { "$ref": "urn:benchx:schema:identity-policy:0.1.0#/properties/paths" }
+      }
+    },
     "logging": {
       "description": "Diagnostics: false (off), true (to stderr), or a file to append to, relative to this file's directory. {out} in the path is the run's output folder and {root} the project root, as in collectors. Default: {out}/bx.log.",
       "oneOf": [

@@ -407,8 +407,8 @@ the same way report the same configuration. Nobody declared these, so the detect
   `benchx.conf.json` and copied into the work order. The runner runs each command once,
   before the cases, in the harness's working directory and environment (`{root}` in an
   argument is the project root), under `timeout_s` (default 60). It prints one JSON object.
-  The runner saves it whole as an artifact, and puts its `summary` object and its
-  sha256 into every result's `environment.system.<name>`. A collector that fails adds no
+  The runner saves it whole as an artifact, and puts its `summary` object into
+  every result's `environment.system.<name>`. A collector that fails adds no
   facts and gives the results `collector-failed`. Only `before`, once per order, is
   implemented. The commands are executed, so `bx run` refuses an order that has
   collectors unless given `--allow-collectors`; `bx bench` and `bx compare` build the
@@ -502,6 +502,11 @@ apart, so adding an estimator never renames the policy:
   it as not comparable (`benchmark-changed`), as `asv compare` does, and compares the others.
   Being ignored, its change is flagged on each point where it happens. A thin
   result's identity carries its implicit project.
+- **A project's roles** (`identity_policy.paths` in `benchx.conf.json`): roles in the
+  schema's form over the implementation's, for series and every comparison profile; a
+  profile's own roles still win. The policy is then named
+  `project/<digest of the roles that differ>+benchx/benchx-identity/v1`, the way a profile
+  name joins its policy's. A comparison records the roles in its selector's `identity_paths`.
 - **Estimators** (`ESTIMATORS`): `median`, derived from observations, plus
   any producer estimate a result carries.
 

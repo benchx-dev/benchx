@@ -109,7 +109,7 @@ working directory; its directory is the root) says how the project is measured: 
 `provider`, the `project` name and `source`, an `adapter` block (`name`, `suite`,
 `quantities`, `precision`), `environment_variables`, `timeouts`, `paths` for the store
 and the results (by default `store.parquet`, or `store.jsonl` without pyarrow, and `results/` in the root), the
-comparator's `compare` policy, and the log (`logging`, `log_level`: see "The log" below). Every value is the command line's, else the file's, else a
+comparator's `compare` policy, the project's `identity_policy` (below), and the log (`logging`, `log_level`: see "The log" below). Every value is the command line's, else the file's, else a
 built-in default; a required one (`adapter.suite`, the target, and for
 `bx compare` the profile) that has none is a hard failure that names the
 flag and the key. `--rounds` defaults to 6 and `--min-rounds` to 4: with fewer paired rounds the
@@ -328,7 +328,10 @@ outside the checkout is identified by one file): put it inside the checkout.
   and the store's derived columns (plus the typed message columns of
   [`measurement-result-parquet.md`](https://benchx.dev/design/measurement-result-parquet/) in Parquet). Entities
   and series are computed from the rows on query, under the identity policy in `benchx/identity.py`:
-  the default of `schemas/identity-policy/0.1.0` with the benchmark's revision ignored. Every
+  the default of `schemas/identity-policy/0.1.0` with the benchmark's revision ignored. Roles in
+  `identity_policy.paths` of `benchx.conf.json` override it for series and comparisons, for
+  example `{"/coordinates/environment/system/numpy/version": "ignore"}` for a version that changes
+  with the tree; the policy is then renamed, so its series start again. Every
   accepting ingest rewrites the file atomically.
 - **Schema validation** checks the shipped schemas' `date-time` and `uri` formats directly; custom
   `$BENCHX_SCHEMAS` using other JSON Schema formats require the corresponding `jsonschema` format

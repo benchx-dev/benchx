@@ -69,13 +69,24 @@ def _c(value) -> str:
     return canonical(value).decode()
 
 
-def profile_projection(profile: str, label: str | None = None, parameter: str | None = None) -> Projection:
+def profile_projection(
+    profile: str, label: str | None = None, parameter: str | None = None, identity_paths: dict | None = None
+) -> Projection:
     """The profile's projection; for environments, with the label that names
     the sides at the front of its axis, and for variants, with the workload
-    parameter whose two values are the sides."""
+    parameter whose two values are the sides. `identity_paths` are the project's
+    roles (identity.policy); the profile's own win over them."""
     if profile not in PROFILES:
         raise CompareError(f"profile {profile!r} is not in the implementation ({', '.join(PROFILES)})")
     projection = PROFILES[profile]
+    if (policy := identity.policy(identity_paths)) is not identity.POLICY_DATA:
+        projection = Projection(
+            policy,
+            projection.axis,
+            profile=projection.profile,
+            paths=projection.extra,
+            invariants=projection.invariants,
+        )
     if profile == "environments":
         if not label:
             raise CompareError("the environments profile needs the label that names the sides")
@@ -141,8 +152,10 @@ class RunProfile(Selector):
     name = "benchx/run-profile"
     version = "v1"
 
-    def select(self, documents, *, run_key, profile, baseline, label=None, parameter=None) -> Selection:
-        projection = profile_projection(profile, label, parameter)
+    def select(
+        self, documents, *, run_key, profile, baseline, label=None, parameter=None, identity_paths=None
+    ) -> Selection:
+        projection = profile_projection(profile, label, parameter, identity_paths)
         documents = _run_documents(documents, run_key)
         naming = projection.axis[0]
         varying = dotted(naming)
@@ -152,6 +165,8 @@ class RunProfile(Selector):
             "baseline": baseline,
             **({"label": label} if profile == "environments" and label else {}),
             **({"parameter": parameter} if profile == "variants" else {}),
+            # Only what differs from the implementation's, so asking for its own roles gives the same document.
+            **({"identity_paths": changed} if (changed := identity.changed_roles(identity_paths)) else {}),
         }
         selection = Selection(
             selector={"name": self.name, "version": self.version, "params": params},

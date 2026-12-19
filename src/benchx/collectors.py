@@ -3,8 +3,8 @@
 A collector is a command the order names. The runner runs it once, before the
 cases, in the harness's working directory and environment, outside any timed
 region and under a time limit. It prints one JSON object of facts. The facts go
-to the artifacts in full, and to every result's `environment.system.<name>` as their
-`summary` object (if they have one) and their sha256.
+to the artifacts in full, and their `summary` object (if they have one) to every
+result's `environment.system.<name>`.
 
 A collector that fails, times out, or prints anything else adds no facts and
 gives the results the warning `collector-failed`; nothing is substituted.
@@ -100,12 +100,13 @@ def _collect(spec, cwd, env) -> tuple[dict | None, str | None]:
 def run_all(specs, *, declared, cwd, env, artifacts_dir, taken=()) -> Collected:
     """Run each collector. `declared` is the target's how_built, `taken` the
     environment.system names already in use."""
-    out = Collected()
+    out, names = Collected(), set()
     for number, spec in enumerate(specs, 1):
         name = spec["name"]
-        if name in taken or name in out.system:
+        if name in taken or name in names:
             out.refusals.append(Refusal(f"collector {name!r}: that name is already in environment.system"))
             continue
+        names.add(name)
         checks = bool(spec.get("verify") or spec.get("expect"))
         refuse = spec.get("on_fail", "refuse") == "refuse"
         started = time.monotonic()
@@ -121,12 +122,12 @@ def run_all(specs, *, declared, cwd, env, artifacts_dir, taken=()) -> Collected:
             )  # even when it only warns: the reason is lost otherwise
         else:
             logger.info("collector %d/%d %s: ok, %.1f s", number, len(specs), name, took)
-            digest = core.sha256_hex(core.canonical(facts))
             path = Path(artifacts_dir) / f"collector-{name}.json"
             path.write_bytes(core.pretty(facts))
             out.artifacts.append(("collector-output", "application/json", path))
             summary = facts.get("summary") if isinstance(facts.get("summary"), dict) else {}
-            out.system[name] = {**summary, "sha256": digest}
+            if summary:
+                out.system[name] = summary
             if spec.get("verify") == "how_built":
                 if isinstance(declared, dict):
                     problems += [f"collector {name!r}: how_built {d}" for d in _differences(declared, facts)]

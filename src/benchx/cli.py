@@ -21,7 +21,7 @@ from typing import get_args
 from . import bench as bench_mod
 from . import compare as compare_mod
 from . import config as config_mod
-from . import core, harnesses, log, orders, runner, session, snapshot
+from . import core, harnesses, identity, log, orders, runner, session, snapshot
 from . import tables as tables_mod
 from . import target as target_mod
 from . import views as views_mod
@@ -743,6 +743,9 @@ def _resolved(cfg: config_mod.Config):
     yield "paths.results", str(cfg.results_dir), "file" if "results" in cfg.section("paths") else "default"
     for key in ("compare.profile", "compare.rounds", "compare.k", "compare.min_rounds"):
         yield _config_row(cfg, key)
+    policy = cfg.identity_policy
+    policy_from = "default" if policy is identity.POLICY_DATA else "file + default"
+    yield "identity policy", policy["identity_schema"], policy_from
 
 
 def _report(outcome, store_path=None):
@@ -780,7 +783,7 @@ def cmd_series(args):
         return EXIT_REFUSED
     if (store := _open_store(cfg.store_path, "series")) is None:
         return EXIT_REFUSED
-    listed = store.series(args.workload, args.quantity)
+    listed = store.series(args.workload, args.quantity, identity.series_projection(cfg.identity_policy))
     if not listed:
         logger.info("no series%s", " matches the filter" if args.workload or args.quantity else " in the store")
     for s in listed:
@@ -797,7 +800,7 @@ def cmd_history(args):
         return EXIT_REFUSED
     if (store := _open_store(cfg.store_path, "history")) is None:
         return EXIT_REFUSED
-    points = store.history(args.series)
+    points = store.history(args.series, identity.series_projection(cfg.identity_policy))
     if not points:
         logger.info("no series matches %s", args.series)
     elif len(matched := {p["series_fingerprint"] for p in points}) > 1:
@@ -1024,11 +1027,11 @@ def _read(cfg, args, policy, sources):
         if outcome["rejected"]:
             logger.warning("%d document(s) were rejected: the comparison was not run", len(outcome["rejected"]))
             return _report(outcome)
-        return _compare(store, args, policy)
+        return _compare(store, args, policy, cfg.identity_paths)
     store = _open_store(cfg.store_path, "compare", hint="pass --results DIR to compare JSON results directly")
     if store is None:
         return EXIT_REFUSED
-    return _compare(store, args, policy)
+    return _compare(store, args, policy, cfg.identity_paths)
 
 
 def _measure(cfg, args, policy, sources):
@@ -1068,6 +1071,7 @@ def _measure(cfg, args, policy, sources):
         )  # stderr, so --json output stays clean; after the checks, so a refusal does not print it
     _log_settings([*sources, *settings.pop("sources"), ("compare.rounds", rounds, rounds_source)])
     settings["run_key"], settings["out"] = run_key, out
+    settings["identity_paths"] = cfg.identity_paths
     try:
         if policy["profile"] == "variants":
             doc = session.compare_variants(
@@ -1125,7 +1129,7 @@ def _show(doc, args, documents):
         print(shown)
 
 
-def _compare(store, args, policy):
+def _compare(store, args, policy, identity_paths):
     try:
         documents = store.documents(args.run_key)
         parameter = None
@@ -1143,6 +1147,7 @@ def _compare(store, args, policy):
             baseline=args.baseline,
             label=args.label,
             parameter=parameter,
+            identity_paths=identity_paths,
             k=policy["k"],
             min_rounds=policy["min_rounds"],
         )

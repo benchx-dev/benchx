@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
 
-from . import adapters, core
+from . import adapters, core, identity
 from .core import loader
 
 CONFIG_FILE = "benchx.conf.json"
@@ -178,6 +178,16 @@ class Config:
             command = [argument.replace("{root}", str(self.root)) for argument in spec["command"]]
             out.append({"name": name, **spec, "command": command})
         return out
+
+    @property
+    def identity_paths(self) -> dict | None:
+        """The project's roles (`identity_policy.paths`)."""
+        return self.section("identity_policy").get("paths")
+
+    @property
+    def identity_policy(self) -> dict:
+        """The identity policy: the project's roles over the implementation's."""
+        return identity.policy(self.identity_paths)
 
     @property
     def provider(self) -> tuple[list[str], Path] | None:
