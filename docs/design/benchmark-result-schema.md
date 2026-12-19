@@ -553,11 +553,13 @@ Importers must be idempotent, retain source payload and mapping version, report 
 
 ### 6.2 Live harness adapters
 
-- **Google Benchmark:** iteration rows become observations; aggregate rows remain producer summaries; secondary metrics become sibling results sharing `attempt_key`; split mixed context into protocol, environment identity, environment system, procedure, and provenance.
-- **pytest-benchmark:** round data becomes observations; requested warmup/timing strategy goes in protocol, realized rounds, iterations, and warmups in procedure.
-- **JMH:** preserve fork grouping; map `scoreConfidence` as a 99.9% confidence interval; mode and secondary metrics define quantity/estimator semantics.
-- **cargo-criterion:** pair `iteration_count` with `measured_values`; retain typical/mean/median/MAD/slope estimates and bounds.
-- **BenchmarkDotNet:** detailed measurements become observations; retain parameters, job, host, statistics, confidence interval, and percentiles with source semantics.
+Follow the [adapter catalog](harness-adapter.md) for native fields and exceptions.
+
+- **Google Benchmark** (§6.1) maps iteration rows to observations, aggregates to producer summaries, and secondary metrics to sibling results sharing `attempt_key`. Split context into protocol, environment identity and system, procedure, and provenance.
+- **pytest-benchmark** (§6.2) maps rounds to observations, requested warmup and timing to protocol, and actual rounds, iterations, and warmups to procedure.
+- **JMH** (§6.4) preserves fork groups and 99.9% `scoreConfidence` intervals. Mode and secondary metrics determine quantity and estimator semantics.
+- **cargo-criterion** (§6.5) pairs `iteration_count` and `measured_values` and preserves typical/mean/median/MAD/slope estimates and bounds.
+- **BenchmarkDotNet** (§6.6) maps detailed measurements to observations. Keep parameters, job, host, statistics, confidence intervals, and percentiles with their source semantics.
 
 ### 6.3 OpenTelemetry interoperability
 
