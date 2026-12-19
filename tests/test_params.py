@@ -3,6 +3,7 @@
 import gc
 import re
 import sys
+import weakref
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -372,3 +373,86 @@ def test_a_registration_does_not_outlive_its_case():
     module.benchx_register_meters = lambda registry: None
     with pytest.raises(ValueError, match="unknown meter 'lab:example'"):
         params.resolve_meter("lab:example", module)
+
+
+@pytest.mark.parametrize("loops", [1, 17])
+@pytest.mark.parametrize("synchronized", [False, True])
+def test_each_wait_is_inside_the_two_clock_readings(loops, synchronized):
+    events, values = [], []
+    now = 0
+
+    def clock():
+        events.append("clock")
+        assert run.last is None  # even at the closing read
+        return now
+
+    def target(x, *, meter):
+        nonlocal now
+        assert (x, meter) == (42, "target argument")
+        events.append("call")
+        now += 2
+        values.append(object())
+        return values[-1]
+
+    def wait(value):
+        nonlocal now
+        assert value is values[-1]
+        events.append("wait")
+        now += 3
+        return object()  # the wait cannot replace the result
+
+    meter = SimpleNamespace(sync=wait) if synchronized else None
+    run = params.timed_loop(target, (42,), clock, kwargs={"meter": "target argument"}, meter=meter)
+    if synchronized:
+        meter.sync = None  # bound when constructing the loop
+    assert run(loops) == (5 if synchronized else 2) * loops
+    assert events == ["clock", *(["call", "wait"] if synchronized else ["call"]) * loops, "clock"]
+    assert run.last is values[-1]
+
+
+def test_device_wait_receives_none_every_time():
+    waits = []
+    run = params.timed_loop(lambda: None, meter=SimpleNamespace(sync=waits.append))
+    run(3)
+    run(1)
+    assert waits == [None] * 4 and run.last is None
+
+
+def test_a_wait_releases_intermediate_results_before_the_next_call():
+    class Result:
+        pass
+
+    seen = []
+
+    def target():
+        assert not any(ref() is not None for ref in seen)
+        return Result()
+
+    run = params.timed_loop(target, meter=SimpleNamespace(sync=lambda value: seen.append(weakref.ref(value))))
+    run(4)
+    assert len(seen) == 4 and seen[-1]() is run.last
+
+
+@pytest.mark.parametrize("before", [False, True])
+@pytest.mark.parametrize("keep_gc", [False, True])
+@pytest.mark.parametrize("fail", ["call", "wait", None])
+@pytest.mark.parametrize("loops", [1, 3])
+def test_synchronized_calls_and_waits_share_gc_policy_even_on_error(restore_gc, before, keep_gc, fail, loops):
+    seen = []
+
+    def step(name):
+        seen.append((name, gc.isenabled()))
+        if name == fail:
+            raise RuntimeError(name)
+
+    run = params.timed_loop(lambda: step("call"), keep_gc=keep_gc, meter=SimpleNamespace(sync=lambda v: step("wait")))
+    gc.enable() if before else gc.disable()
+    if fail:
+        with pytest.raises(RuntimeError, match=fail):
+            run(loops)
+        assert run.last is None
+    else:
+        run(loops)
+    assert gc.isenabled() is before
+    expected = ["call"] if fail == "call" else ["call", "wait"] * (1 if fail else loops)
+    assert seen == [(name, before and keep_gc) for name in expected]
