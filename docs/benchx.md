@@ -69,8 +69,8 @@ bx compare BASELINE CONTENDER --profile revisions|environments
            [--run-key KEY] [--out DIR] [--no-build] [--no-ingest] [--k 3] [--min-rounds 4] [--json | --tables [--all]]
 
 # measure mode, one target: alternate the two values of a benchmark parameter
-bx compare TARGET --profile variants [--adapter pyperf|asv] --suite NAME [--rounds 6]
-           [--vary NAME] [--baseline VALUE] [--filter REGEX] [...]  # the options above, except --label
+bx compare TARGET --profile variants [--adapter pyperf|asv|pytest-benchmark] --suite NAME [--rounds 6]
+           [--vary NAME] [--baseline VALUE] [--filter REGEX] [--exclude REGEX] [...]  # except --label
 
 # the shorthand of bx bench MODULE.py, in measure mode: Python files, no --suite, pyperf
 bx compare BASE/MODULE.py HEAD/MODULE.py --profile revisions|environments --rounds R [...]
@@ -192,7 +192,7 @@ working tree for [pyperf](https://pyperf.readthedocs.io), the default
 (`bx bench . --suite benchmarks/mod.py bench_a`; uncommitted changes included, recorded
 as dirty). Cases are the harness's defaults (pyperf: each `bench_*` or `benchmark_*`
 function), the exact names given, or a `--filter` regex; `--exclude REGEX` then leaves out
-the cases it is found in (pyperf and asv, e.g. `--exclude parquet`). A flag the chosen harness does
+the cases it is found in (pyperf, asv and pytest-benchmark, e.g. `--exclude parquet`). A flag the chosen harness does
 not take is refused. `-e` sets environment variables for the workers and lands in the
 workload's parameters. Precision resolves as flags, then `adapter.precision` in
 `benchx.conf.json` (`bx config init` writes a template), then the harness's defaults, and the
@@ -236,9 +236,10 @@ and `--slot K` place each call in the session (`--round 2/5` also says the sessi
 `examples/numpy-venvs` in [benchx_examples](https://github.com/benchx-dev/benchx_examples)
 is the worked example, with a shell script that drives it.
 
-Two functions of one benchmark ([UC-02](https://benchx.dev/use-cases/UC-02-variants/)) are the two values of
-one parameter, declared as pyperf and asv benchmarks declare theirs. Build the data once, outside the
-function (at module level, or behind `functools.cache`), because pyperf times the whole body:
+To compare two functions in one benchmark ([UC-02](https://benchx.dev/use-cases/UC-02-variants/)),
+give one parameter two values. In pyperf and asv, use `params` and `param_names`.
+Build the data once outside the timed function, at module level or behind
+`functools.cache`. In this example pyperf times the whole function body.
 
 ```python
 IMPLS = {"baseline": pandas_native_truncate, "variant": pandas_via_narwhals_truncate}
@@ -257,7 +258,7 @@ defaults to `adapter.name` in `benchx.conf.json`, else pyperf):
 $ bx compare . --profile variants --adapter pyperf --suite bench_suite.py
 ```
 
-The values are recorded as `repr()` strings. The baseline is the first declared value, and
+The values are recorded as `repr()` strings. The baseline is the first value collected after filtering, and
 `--baseline "'variant'"` swaps the sides (spelled as recorded, quotes included). `--vary NAME`
 names the parameter and is needed only when the selected benchmarks have more than one: every
 combination of the others is then its own unit (`bench_truncate [size=1000]`), and `--filter`
@@ -268,6 +269,34 @@ caller's: one `bx bench` call per value (a case name such as `"bench_truncate('b
 `--filter "'baseline'"`) with `--run-key`, `--round` and `--slot`, then `bx compare --run-key KEY
 --profile variants --baseline "'baseline'"`. One `bx bench` call that runs both values is not an
 alternating run, and the comparison says so.
+
+For pytest-benchmark, parametrize the test or a fixture. For example, save
+the following as `test_copy.py` to compare two ways to copy a list at each size.
+
+```python
+import pytest
+
+
+@pytest.fixture(params=["list", "copy"], ids=["constructor", "method"])
+def impl(request):
+    return {"list": list, "copy": list.copy}[request.param]
+
+
+@pytest.mark.parametrize("n", [10, 1000])
+def test_copy(benchmark, impl, n):
+    x = list(range(n))
+    benchmark(impl, x)
+```
+
+```console
+$ bx compare . --profile variants --adapter pytest-benchmark --suite test_copy.py --vary impl
+```
+
+The two sides use the fixture parameters `'list'` and `'copy'`. To make
+`list.copy` the baseline, add `--baseline "'copy'"`. Pytest's display IDs
+(`constructor` and `method`) appear in the node IDs that `--filter` and
+`--exclude` search. Each selected test that declares `impl` must have the
+same two values after filtering.
 
 `bx bench PATH --adapter asv` runs an [asv](https://asv.readthedocs.io) benchmark suite
 unchanged, reading asv's benchmark format as a language and timing it with pyperf;
@@ -355,7 +384,7 @@ a message saying so rather than be worked around.
 - **Outcomes.** A skipped test is a `skipped` result and a failing one an `error` with
   pytest's message. A test that skips or xfails after the benchmark was timed keeps
   what was timed, and is `skipped` if it did so before. A module that fails to import is warned
-  about and left out. `bx compare --profile variants` is not supported.
+  about and left out.
 - **Versions.** As for asv, the hash of the test function's source is recorded
   (`protocol.pytest_benchmark.benchmark_version`), so editing a test starts a new series.
   Its decorators are left out: changing its marks, such as a `parametrize` list, does not.

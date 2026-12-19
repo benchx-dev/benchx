@@ -56,11 +56,10 @@ Optional hooks (the runner calls them when present)
                               when the harness has structured parameters (ASV's
                               params). Without it the case is the name. The
                               parameters join the order's environment variables
-                              in `workload.parameters`. An adapter whose
-                              benchmarks take asv-style `params` uses
-                              `parametrized_workload` (see there for what its
-                              `runnable` holds; `bx compare --profile variants`
-                              splits cases by it).
+                              in `workload.parameters`. `bx compare --profile
+                              variants` groups cases by these same parameters.
+                              Adapters with asv-style `params` share the
+                              `parametrized_workload` implementation below.
     case_protocol(applied, run, case) -> the protocol this case ran under, for a
                               harness whose benchmarks declare their own precision
                               (ASV's number, repeat, warmup_time). Without it every

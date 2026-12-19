@@ -8,6 +8,8 @@ New features:
   collected by pytest and timed by pyperf, including `benchmark.pedantic` with `setup`/`teardown`;
   PATH may be a node id, as for pytest. The project's pytest configuration is not read; its
   conftest.py files are (#88).
+- `bx compare TARGET --profile variants --adapter pytest-benchmark --suite PATH`
+  can run and compare two values of a parametrized test or fixture.
 
 Bug fixes:
 - `bx bench PATH --adapter asv` with PATH the top of a git checkout takes that checkout as
