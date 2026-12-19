@@ -505,6 +505,20 @@ Results carry facts; a **profile** is a comparator-time check that a set of resu
 | `environments` ([UC-04](../use-cases/UC-04-cross-env.md)) | one pinned component, subject configuration, or `environment.system` field, named by `labels` | subject revision, workload variant, host environment, protocol | exactly two label values whose reported coordinates differ; equal attempt counts per label; sides alternate by `procedure.slot` |
 | `cross-machine` (template example, pending a use case) | environment identity | subject tree id, workload variant, subject configuration | each side references an anchor result from the same run via `provenance.references` |
 
+**Timing exceptions.** For `variants`, `revisions` and `environments`,
+the agreement rules above and below apply only to fields marked `match` after
+these overrides. Version the projections together with the [comparator guard
+and warnings](comparator.md) (§§3 and 5). Keep the original values on each attempt.
+
+| Coordinate | Default history | Three run profiles | Use at comparison time |
+|---|---|---|---|
+| `/coordinates/protocol/synchronization` | `match` | `ignore` | Mandatory `compatible-synchronization` guard |
+| `/coordinates/protocol/meter` | `match` | `ignore` | Meter warning |
+| `/coordinates/resource_selection` | `match` | `ignore` | Resource warning |
+
+The axes stay the same. Ignored fields alone cannot satisfy `sides-differ`
+([timing §9](benchmark-timing.md)).
+
 **Sides are chosen at comparison time.** The coordinate a profile varies is an argument to the comparator, not a declaration by the producer. Workload parameters are always recorded, so any parameter or set of parameters can be the varying one: `stable` for a sort-algorithm study, `fast_path` for a fast-path deficit. Each distinct assignment of the chosen parameters is one side, and every other coordinate must agree. A comparison has exactly two sides (invariant `two-sides`), so the chosen parameters must take exactly two joint assignments in the run. A two-factor design is therefore compared one factor at a time: varying `role` makes each `size` its own unit, while varying `{role, size}` together gives four sides, which that invariant refuses. `role` is only the conventional name that UC-02's `--baseline`/`--variant` flags write; nothing in the schema privileges it. A comparison that was not planned when the run was made is therefore the same operation as one that was, provided the run contains the sides; what a run did not measure, the comparator cannot invent, and a planned run is what guarantees the interleaving invariant.
 
 A comparison in which any side is not `clean` is **local-only** under the profiles that allow it (`single-run`, `variants`, `revisions`, `environments`): the comparator produces it, labels it so, names the sides that are not clean, and never promotes it into tracked history. The tree id is what makes each side internally consistent even though neither may have a commit. Under `revisions` this is the comparison of an uncommitted change against HEAD, or against another revision, that the one-off and Arrow local stories want (UC-03 §10). What `revisions` still requires is that every side can be identified: a side whose dirty state is `unknown` has no tree id (§4.1), so it cannot be told apart from the other side or checked for a change during the run, and it fails the invariant that each side has exactly one tree id, so its units get no verdict.
@@ -641,7 +655,8 @@ Protocol, `environment.system`, and procedure are open objects (§4.2). These ke
 |---|---|---|---|
 | `protocol.name`, `protocol.version` | protocol | Declared measurement protocol identity | `benchmark-time` / `v1` |
 | `protocol.timer` | protocol | Clock or event source for a time quantity | `perf_counter`, `process_time`, `cuda-events`, `cuda-synchronize`, `rdtsc` |
-| `protocol.synchronization` | protocol | Device synchronization before reading a timer | `none`, `stream`, `device` |
+| `protocol.synchronization` | protocol | Frequency of harness-added waits. See [timing §8.3](benchmark-timing.md) for legacy scope labels. | `none`, `per-call`, `per-batch` |
+| `protocol.meter` | protocol | Stable name of the resolved meter ([timing §6.1](benchmark-timing.md)). Omit for `none`. | `bx:jax`, `bx:torch-cuda` |
 | `protocol.warmup` | protocol | Warmup policy | `{"mode": "none"}`, `{"mode": "repetitions", "n_warmup": 3}`, `{"mode": "time", "seconds": 1}` |
 | `protocol.calibration` | protocol | How inner iterations are chosen; an adaptive target may be a compound of several quantities | `{"mode": "adaptive", "minimum_sample_seconds": 0.01}`, `{"mode": "adaptive", "minimum_sample_seconds": 0.01, "target": "max(cpu-time, gpu-time)"}`, `{"mode": "fixed", "inner_iterations": 100}` |
 | `protocol.repetitions` | protocol | How many observations are requested. A harness that repeats at more than one level, as pyperf does with worker processes each producing several values, states the levels outermost first | `{"mode": "fixed", "n_repeat": 10}`, `{"mode": "adaptive", "max_seconds": 5}`, `{"mode": "fixed", "levels": [{"unit": "process", "n": 20}, {"unit": "value", "n": 3}]}` |

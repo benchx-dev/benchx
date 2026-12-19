@@ -207,6 +207,10 @@ Observations come from `Measurements` rows with `IterationMode: Workload` and `I
 
 A live ASV run is read from its results JSON plus `benchmarks.json`. Rows are positional against `result_columns`; `samples` when present become observations and `result` is a median estimate; `stats_ci_99_a/b` become a `confidence_interval` at level 0.99 whose `method` names the runner's quantile method and its small-sample fallback; `stats_q_25/q_75` are `statistic`s; `null` is `error` and `NaN` is `skipped`; `version` is benchmark identity; the file's `params` are kept verbatim and combination order follows the file; `profile` is an artifact. A results file accumulates runs and its `started_at` is the latest, so the driving half supplies the start time of the attempt it just ran.
 
+For [benchx timing](benchmark-timing.md) (§§6.3 and 7.2), use the author’s timer
+with or without a meter and record it in `protocol.timer`. A value-based wait
+requires the benchmark to return its result, for example `return self.x @ self.y`.
+
 ### 6.8 pyperf
 
 pyperf's JSON (`-o`) holds `benchmarks[]`, each with `metadata` and `runs[]`; metadata may be set on the file, the benchmark, or the run, and the most specific level wins. By default one invocation starts 20 worker processes, each running one warmup and three measured values, and each worker is one entry in `runs[]`. Values are already divided by `loops × inner_loops`, so the adapter does not divide again.
