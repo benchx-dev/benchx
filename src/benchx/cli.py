@@ -743,9 +743,12 @@ def _resolved(cfg: config_mod.Config):
     yield "paths.results", str(cfg.results_dir), "file" if "results" in cfg.section("paths") else "default"
     for key in ("compare.profile", "compare.rounds", "compare.k", "compare.min_rounds"):
         yield _config_row(cfg, key)
-    policy = cfg.identity_policy
-    policy_from = "default" if policy is identity.POLICY_DATA else "file + default"
-    yield "identity policy", policy["identity_schema"], policy_from
+    profiles = cfg.section("identity_policy").get("profiles", {})
+    for key, policy in (
+        ("identity policy", cfg.identity_policy),
+        *((f"identity policy, {p}", identity.policy(cfg.identity_paths(p))) for p in profiles),
+    ):
+        yield key, policy["identity_schema"], "default" if policy is identity.POLICY_DATA else "file + default"
 
 
 def _report(outcome, store_path=None):
@@ -1027,11 +1030,11 @@ def _read(cfg, args, policy, sources):
         if outcome["rejected"]:
             logger.warning("%d document(s) were rejected: the comparison was not run", len(outcome["rejected"]))
             return _report(outcome)
-        return _compare(store, args, policy, cfg.identity_paths)
+        return _compare(store, args, policy, cfg.identity_paths(policy["profile"]))
     store = _open_store(cfg.store_path, "compare", hint="pass --results DIR to compare JSON results directly")
     if store is None:
         return EXIT_REFUSED
-    return _compare(store, args, policy, cfg.identity_paths)
+    return _compare(store, args, policy, cfg.identity_paths(policy["profile"]))
 
 
 def _measure(cfg, args, policy, sources):
@@ -1071,7 +1074,7 @@ def _measure(cfg, args, policy, sources):
         )  # stderr, so --json output stays clean; after the checks, so a refusal does not print it
     _log_settings([*sources, *settings.pop("sources"), ("compare.rounds", rounds, rounds_source)])
     settings["run_key"], settings["out"] = run_key, out
-    settings["identity_paths"] = cfg.identity_paths
+    settings["identity_paths"] = cfg.identity_paths(policy["profile"])
     try:
         if policy["profile"] == "variants":
             doc = session.compare_variants(

@@ -103,11 +103,22 @@
       }
     },
     "identity_policy": {
-      "description": "The project's roles for facts, over the implementation's identity policy (benchmark-result-schema.md §4.3); series and comparisons use them. A comparison profile's own roles still win. Changing a role renames the policy, so its series start again.",
+      "description": "The project's roles for facts, over the implementation's identity policy (benchmark-result-schema.md §4.3); series and comparisons use them. A role under profiles applies only to comparisons under that profile, and replaces the shared role for the same path. The roles a profile is built on still win. Changing a role renames the policy, so its series start again.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "paths": { "$ref": "urn:benchx:schema:identity-policy:0.1.0#/properties/paths" }
+        "paths": { "$ref": "urn:benchx:schema:identity-policy:0.1.0#/properties/paths" },
+        "profiles": {
+          "type": "object",
+          "propertyNames": { "enum": ["revisions", "environments", "variants"] },
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "paths": { "$ref": "urn:benchx:schema:identity-policy:0.1.0#/properties/paths" }
+            }
+          }
+        }
       }
     },
     "logging": {

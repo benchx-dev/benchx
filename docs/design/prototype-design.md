@@ -503,8 +503,9 @@ apart, so adding an estimator never renames the policy:
   Being ignored, its change is flagged on each point where it happens. A thin
   result's identity carries its implicit project.
 - **A project's roles** (`identity_policy.paths` in `benchx.conf.json`): roles in the
-  schema's form over the implementation's, for series and every comparison profile; a
-  profile's own roles still win. The policy is then named
+  schema's form over the implementation's, for series and every comparison profile.
+  Those in `identity_policy.profiles.<profile>.paths` go over them for one profile only. The
+  roles a profile is built on still win. The policy is then named
   `project/<digest of the roles that differ>+benchx/benchx-identity/v1`, the way a profile
   name joins its policy's. A comparison records the roles in its selector's `identity_paths`.
 - **Estimators** (`ESTIMATORS`): `median`, derived from observations, plus

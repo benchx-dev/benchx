@@ -111,6 +111,57 @@ def test_the_configuration_gives_the_policy(tmp):
         config.load(tmp)
 
 
+def configured(**identity_policy):
+    return {"schema_version": "benchx/config/0.1.0", "identity_policy": identity_policy}
+
+
+def test_a_profiles_roles_go_over_the_shared_ones_for_that_profile_only(tmp):
+    hostname = "/coordinates/environment/system/hostname"
+    (tmp / config.CONFIG_FILE).write_text(
+        json.dumps(
+            configured(
+                paths={VERSION: "ignore", hostname: "match"},
+                profiles={"variants": {"paths": {VERSION: "match"}}, "revisions": {"paths": {hostname: "ignore"}}},
+            )
+        )
+    )
+    cfg = config.load(tmp)
+    assert cfg.identity_paths() == cfg.identity_paths("environments") == {VERSION: "ignore", hostname: "match"}
+    assert cfg.identity_paths("variants") == {VERSION: "match", hostname: "match"}
+    assert cfg.identity_paths("revisions") == {VERSION: "ignore", hostname: "ignore"}
+    assert cfg.identity_policy == identity.policy(cfg.identity_paths())  # series follow the shared roles
+
+
+@pytest.mark.parametrize(
+    "profiles",
+    [
+        {"history": {"paths": {}}},
+        {"revisions": {VERSION: "ignore"}},
+        {"revisions": {"paths": {"/revision/key": "ignore"}}},
+    ],
+)
+def test_bad_profile_roles_are_refused(profiles):
+    assert core.check(configured(profiles=profiles), "config")
+
+
+def test_revisions_may_ignore_what_variants_still_matches(tmp):
+    """The version follows the tree, so revisions ignores it; variants has one tree, so it must not change."""
+    (tmp / config.CONFIG_FILE).write_text(json.dumps(configured(profiles={"revisions": {"paths": IGNORE_VERSION}})))
+    cfg = config.load(tmp)
+    assert invariants(revisions(with_version(run()), cfg.identity_paths("revisions"))) == []
+    docs = with_version(run())
+    for d in docs:
+        d["coordinates"]["workload"]["parameters"] = {"role": d["revision"]["key"][0]}
+        d["revision"]["key"] = d["provenance"]["subject_tree"] = BASE
+
+    def variants(identity_paths):
+        options = {"run_key": "run", "profile": "variants", "baseline": "a", "parameter": "role"}
+        return compare.compare(docs, identity_paths=identity_paths, **options, **FEW)
+
+    assert "sides-agree" in invariants(variants(cfg.identity_paths("variants")))
+    assert invariants(variants(IGNORE_VERSION)) == []  # nothing else told them apart
+
+
 def test_bx_series_uses_the_projects_policy(tmp, arrow, capsys):
     results = tmp / "results"
     results.mkdir()
@@ -127,6 +178,8 @@ def test_bx_series_uses_the_projects_policy(tmp, arrow, capsys):
         return [line for line in capsys.readouterr().out.splitlines() if "median" in line]
 
     assert len(series()) == 2
+    (tmp / config.CONFIG_FILE).write_text(json.dumps(configured(profiles={"revisions": {"paths": IGNORE_VERSION}})))
+    assert len(series()) == 2  # a profile's roles are for its comparisons
     (tmp / config.CONFIG_FILE).write_text(
         json.dumps({"schema_version": "benchx/config/0.1.0", "identity_policy": {"paths": IGNORE_VERSION}})
     )
@@ -142,6 +195,11 @@ def test_config_show_names_the_policy(tmp, capsys):
     assert cli.main(["config", "show"]) == cli.EXIT_OK
     name = identity.policy(IGNORE_VERSION)["identity_schema"]
     assert f"identity policy            {name}  (file + default)" in capsys.readouterr().out
+    (tmp / config.CONFIG_FILE).write_text(json.dumps(configured(profiles={"revisions": {"paths": IGNORE_VERSION}})))
+    assert cli.main(["config", "show"]) == cli.EXIT_OK
+    out = capsys.readouterr().out
+    assert "identity policy            benchx/benchx-identity/v1  (default)" in out
+    assert f"identity policy, revisions {name}  (file + default)" in out
 
 
 def test_bx_compare_uses_the_projects_policy_in_both_modes(repo, tmp, capsys):
@@ -160,11 +218,12 @@ def test_bx_compare_uses_the_projects_policy_in_both_modes(repo, tmp, capsys):
 
     assert "sides-agree" in invariants(compared("without", *measure))
     paths = {"/coordinates/subject/configuration": "ignore"}
-    (tmp / config.CONFIG_FILE).write_text(
-        json.dumps({"schema_version": "benchx/config/0.1.0", "identity_policy": {"paths": paths}})
-    )
+    conf = tmp / config.CONFIG_FILE
+    conf.write_text(json.dumps(configured(profiles={"revisions": {"paths": paths}})))
     measured = compared("with", *measure)
     assert invariants(measured) == [] and measured["units"]
     assert measured["selector"]["params"]["identity_paths"] == paths
     assert compared("with", *read) == measured
     assert invariants(compared("without", *read)) == []  # the same results, read again under the project's roles
+    conf.write_text(json.dumps(configured(profiles={"variants": {"paths": paths}})))
+    assert "sides-agree" in invariants(compared("with", *read))  # another profile's roles do not apply

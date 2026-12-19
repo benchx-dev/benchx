@@ -179,15 +179,16 @@ class Config:
             out.append({"name": name, **spec, "command": command})
         return out
 
-    @property
-    def identity_paths(self) -> dict | None:
-        """The project's roles (`identity_policy.paths`)."""
-        return self.section("identity_policy").get("paths")
+    def identity_paths(self, profile: str | None = None) -> dict:
+        """The project's roles (`identity_policy.paths`); for a comparison profile, with the
+        profile's own (`identity_policy.profiles.<profile>.paths`) over them."""
+        section = self.section("identity_policy")
+        return {**section.get("paths", {}), **section.get("profiles", {}).get(profile, {}).get("paths", {})}
 
     @property
     def identity_policy(self) -> dict:
-        """The identity policy: the project's roles over the implementation's."""
-        return identity.policy(self.identity_paths)
+        """The identity policy series follow: the project's roles over the implementation's."""
+        return identity.policy(self.identity_paths())
 
     @property
     def provider(self) -> tuple[list[str], Path] | None:

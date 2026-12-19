@@ -331,7 +331,8 @@ outside the checkout is identified by one file): put it inside the checkout.
   the default of `schemas/identity-policy/0.1.0` with the benchmark's revision ignored. Roles in
   `identity_policy.paths` of `benchx.conf.json` override it for series and comparisons, for
   example `{"/coordinates/environment/system/numpy/version": "ignore"}` for a version that changes
-  with the tree; the policy is then renamed, so its series start again. Every
+  with the tree; the policy is then renamed, so its series start again. Roles in
+  `identity_policy.profiles.<profile>.paths` apply only to comparisons under that profile. Every
   accepting ingest rewrites the file atomically.
 - **Schema validation** checks the shipped schemas' `date-time` and `uri` formats directly; custom
   `$BENCHX_SCHEMAS` using other JSON Schema formats require the corresponding `jsonschema` format
