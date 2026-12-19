@@ -168,3 +168,28 @@ def test_asv_worker_captures_the_cupy_stream_selected_in_setup(tmp, monkeypatch,
     """)
     )
     _run_cuda_case(tmp, monkeypatch, [".", "--adapter", "asv", "--suite", "benchmarks"], "bx:cupy")
+
+
+def test_pytest_worker_waits_for_torch_on_the_current_cuda_device(tmp, monkeypatch, torch):
+    suite = tmp / "benchmarks"
+    suite.mkdir()
+    (suite / "test_gpu.py").write_text(
+        textwrap.dedent("""
+        import pytest
+        import torch
+
+        @pytest.fixture
+        def xp_bench(benchmark):
+            benchmark.meter = "bx:torch-cuda"
+            return benchmark
+
+        def test_matmul(xp_bench):
+            with torch.cuda.device(min(1, torch.cuda.device_count() - 1)):
+                x = torch.ones((64, 64), device="cuda")
+                torch.cuda.synchronize()
+                result = xp_bench.pedantic(torch.matmul, args=(x, x))
+                assert result.device.index == torch.cuda.current_device()
+                assert result[0, 0].item() == 64
+    """)
+    )
+    _run_cuda_case(tmp, monkeypatch, ["benchmarks", "--adapter", "pytest-benchmark"], "bx:torch-cuda")
