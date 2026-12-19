@@ -1,6 +1,9 @@
 # 0.4.0 (unreleased)
 
 New features:
+- The pyperf, ASV and pytest-benchmark adapters can wait after each call for
+  JAX results, a CuPy stream, a Torch CUDA device or a custom completion condition.
+  See [Timing asynchronous work](docs/benchx.md#timing-asynchronous-work).
 - `bx bench PATH --adapter pytest-benchmark` runs tests written for pytest-benchmark,
   collected by pytest and timed by pyperf, including `benchmark.pedantic` with `setup`/`teardown`;
   PATH may be a node id, as for pytest. The project's pytest configuration is not read; its
@@ -11,6 +14,10 @@ Bug fixes:
   the tree, not the directory above it (#88).
 
 Changes which may require action from users:
+- New Python benchmark results record the clock and synchronization strategy.
+  Default history distinguishes strategies, meters and reported resources.
+  The three run profiles now warn about different meters and resources and
+  reject comparisons between per-call and per-batch waits.
 - The pyperf, asv and pytest-benchmark adapters time calls with one loop (`benchx_params.timed_loop`); the pyperf
   adapter hands it to `bench_time_func` instead of using `bench_func`. The asv adapter no longer
   unpacks the arguments at every call, so a very fast benchmark reads a few ns lower without params

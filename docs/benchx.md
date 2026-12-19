@@ -341,7 +341,8 @@ a message saying so rather than be worked around.
   Fixtures are set up once per worker, and what is timed is the function passed to
   `benchmark(fn, *args, **kwargs)` or `benchmark.pedantic(fn, args, kwargs, setup=…, teardown=…)`,
   whose `setup` and `teardown` run untimed around every call (pyperf's calibration of `loops`
-  counts them, so a slow `setup` does not run for ever). Of the fixture's attributes, `name`,
+  counts them, so a slow `setup` does not run for ever). Set `benchmark.meter` before the
+  first call to [wait for asynchronous work](#timing-asynchronous-work). The attributes `name`,
   `group`, `extra_info` and `disabled` (False) exist (and are not recorded); the others, such
   as `stats`, fail the case, as `benchmark.weave` does.
 - **Precision** is pyperf's flags, config file and defaults. pytest-benchmark's own
@@ -358,6 +359,193 @@ a message saying so rather than be worked around.
 - **Versions.** As for asv, the hash of the test function's source is recorded
   (`protocol.pytest_benchmark.benchmark_version`), so editing a test starts a new series.
   Its decorators are left out: changing its marks, such as a `parametrize` list, does not.
+
+## Timing asynchronous work
+
+An array operation can return while the GPU is still working. To measure how long
+the caller waits for a usable result, select a **meter**. In pyperf, ASV and
+pytest-benchmark, benchx waits after each call, including the last, during
+calibration, warmup and measurement. Each retained sample gives one `wall-time`
+observation in seconds per call. For example, 32 calls and their waits in 32 ms
+give a mean latency of 1 ms. Submitting 32 calls and waiting just once in 4 ms
+would measure throughput of 8,000 operations/s at that batch size.
+
+| Meter | What the worker waits for |
+|---|---|
+| Omitted or `None` | Timing ends at return. Use this for synchronous functions and wrappers that already wait. |
+| `"bx:jax"` | `jax.block_until_ready(value)` waits for the array leaves of the returned value. |
+| `"bx:cupy"` | The CuPy stream that was current when the worker resolved the meter. Link other streams to it if their work must finish too. |
+| `"bx:torch-cuda"` | `torch.cuda.synchronize()` waits for all streams on the current CUDA device. |
+
+**Return the result for a value-based wait.** In particular, an ASV method that
+just evaluates `self.x @ self.x` gives the JAX meter `None`. Use
+`return self.x @ self.x` so it can wait for the multiplication. Stream and device
+waits can ignore the return value.
+
+Choose the device in the suite and finish preparing inputs before timing. Benchx
+adds no initial barrier, so the first wait can include unfinished setup work.
+Warm up any compilation you want to exclude. Select just one place to wait to
+avoid charging the benchmark twice.
+
+### pyperf
+
+Save this as `square.py` with NumPy and JAX installed. Run `bx bench square.py`
+or compare the libraries with `bx compare square.py --profile variants --vary lib`.
+
+```python
+import jax.numpy as jnp
+import numpy as np
+
+meters = {"numpy": None, "jax.numpy": "bx:jax"}
+sizes = [1024, 4096]
+inputs = {}
+for n in sizes:
+    inputs["numpy", n] = np.ones(n, dtype=np.float32)
+    x = inputs["jax.numpy", n] = jnp.ones(n, dtype=jnp.float32)
+    (x * x).block_until_ready()
+
+
+def bench_square(lib, n):
+    x = inputs[lib, n]
+    return x * x
+
+
+bench_square.params = [list(meters), sizes]
+bench_square.param_names = ["lib", "n"]
+bench_square.meter_for = lambda lib, n: meters[lib]
+```
+
+For a fixed choice set `bench_square.meter` instead. A selector receives the
+actual positional values in declaration order, regardless of their labels.
+With no parameters it receives no arguments. Each worker resolves the choice once.
+
+### ASV
+
+Create an empty `benchmarks/__init__.py`, save this as `benchmarks/matmul.py`
+and run `bx bench . --adapter asv --suite benchmarks`.
+
+```python
+class Matmul:
+    params = [256, 512]
+    setup_scope = "sample"
+
+    def setup(self, n):
+        import jax.numpy as jnp
+
+        self.x = jnp.ones((n, n), dtype=jnp.float32)
+        (self.x @ self.x).block_until_ready()
+        self.meter = "bx:jax"
+
+    def time_matmul(self, n):
+        return self.x @ self.x
+```
+
+After initial setup, the worker takes the first declaration on the timed
+method, the instance or the module, in that order. Declare either `meter` or
+`meter_for` at each level. An explicit `None` disables an inherited choice.
+A bound selector can use prepared state. It receives the declared parameters
+only, even with `setup_cache`.
+
+Benchx uses the ASV author's `timer` with or without a meter and records the
+clock in `coordinates.protocol.timer`. The default is `time.perf_counter`.
+If you supply a clock, choose one that measures elapsed wall time in seconds.
+A process or thread CPU clock can miss time spent waiting for the device.
+
+### pytest-benchmark
+
+Save this as `test_arrays.py` and run
+`bx bench test_arrays.py --adapter pytest-benchmark`. Each missing library
+skips its own case. The CuPy case assumes a working GPU installation.
+
+```python
+import pytest
+
+
+@pytest.fixture(params=["numpy", "torch", "jax.numpy", "cupy"])
+def xp(request):
+    return pytest.importorskip(request.param)
+
+
+@pytest.fixture
+def xp_bench(benchmark, xp):
+    meters = {"jax.numpy": "bx:jax", "cupy": "bx:cupy"}
+    benchmark.meter = meters.get(xp.__name__)
+    return benchmark
+
+
+def test_matmul(xp, xp_bench):
+    x = xp.ones((256, 256), dtype=xp.float32)
+    if xp.__name__ == "jax.numpy":
+        x.block_until_ready()
+    elif xp.__name__ == "cupy":
+        xp.cuda.get_current_stream().synchronize()
+    xp_bench(xp.matmul, x, x)
+```
+
+This example uses CPU Torch. For CUDA Torch, select `"bx:torch-cuda"` and
+allocate the tensors on the current CUDA device. An optional suite fixture
+such as `xp_device` can parametrize the device and keep it current through
+preparation and timing. Set `benchmark.meter` before calling `benchmark(...)`
+or `benchmark.pedantic(...)`. The first use freezes the choice. Both return
+the last target result.
+
+### Custom meters
+
+For a custom wait, give an instance a stable name and a `sync(value)` method.
+The following `stream.py` implements the same wait as `bx:cupy` to illustrate
+registration. Run it with `bx bench stream.py` on a machine with CuPy and CUDA.
+
+```python
+import cupy
+
+
+class CuPyStreamMeter:
+    name = "lab:cupy-stream"
+
+    def __init__(self):
+        self.stream = cupy.cuda.get_current_stream()
+
+    def sync(self, value):
+        self.stream.synchronize()
+
+
+def benchx_register_meters(registry):
+    registry.register(CuPyStreamMeter())
+
+
+x = cupy.ones(4096, dtype=cupy.float32)
+cupy.cuda.get_current_stream().synchronize()
+
+
+def bench_square():
+    return x * x
+
+
+bench_square.meter = "lab:cupy-stream"
+```
+
+The worker calls the suite module's hook once per case when resolving a
+custom name. Built-ins and direct instances such as
+`bench_square.meter = CuPyStreamMeter()` bypass the hook. The `bx:` prefix
+is reserved. Use distinct names for different completion boundaries. Only
+the name enters results. If setup replaces a handle on each call, have
+`sync` read the active handle when it waits, before teardown.
+
+### Reading and comparing results
+
+In `coordinates.protocol`, `synchronization` is `none` when the harness adds
+no wait, or `per-call` with the selected `meter` name. A reported device goes
+in `coordinates.resource_selection`. Benchx leaves it out when unknown.
+Vary a workload parameter such as `device` to compare two GPUs.
+
+Default history keeps separate series for different frequencies, meter names
+or resource selections. In a single run, `variants`, `revisions` and
+`environments` comparisons warn about different meter choices and resource
+selections across successful rounds. Each side must use one frequency per
+workload and quantity. A `none` baseline can be compared separately with
+`per-call` and imported `per-batch` data. A direct comparison between those
+two wait strategies fails for that unit. See the
+[timing guide](design/benchmark-timing.md) for worked examples.
 
 ## What it does
 
@@ -457,6 +645,12 @@ current process ends.
 $ uv venv && uv pip install -e '.[parquet,test]'   # editable; omit `parquet` for a minimal Arrow-free install
 $ .venv/bin/python -m pytest tests                 # fake Google Benchmark binary, no compiler
 ```
+
+Run `python -m pytest -ra tests/test_cuda.py` to check the meters on real GPUs.
+The CuPy, Torch and JAX tests each skip independently if their library or a CUDA
+device is unavailable. The regular CPU tests use stand-ins to check the same
+wait boundaries, worker metadata and comparison rules. The test extra installs
+none of the accelerator libraries.
 
 `tests/test_e2e_numpy_revisions.py` is an end-to-end test that builds NumPy with
 `spin` and compares two tags in one `bx compare`. It is skipped unless
