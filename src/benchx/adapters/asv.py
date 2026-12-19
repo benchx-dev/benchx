@@ -458,11 +458,13 @@ except rt.Skipped as e:
     Path({skipped!r}).write_text(json.dumps({{"reason": str(e)}}))
     sys.exit(0)
 
-project = {project!r}
-if project:
-    Path({facts!r}).write_text(json.dumps({{"project": rt.params_.installed(project)}}))
 try:
-    runner.bench_time_func({case!r}, bench.time_func(keep_gc={keep_gc!r}))
+    project = {project!r}
+    if project:
+        Path({facts!r}).write_text(json.dumps({{"project": rt.params_.installed(project)}}))
+    meter = bench.resolve_meter()
+    runner.metadata.update(rt.params_.timing_metadata(meter, bench.timer))
+    runner.bench_time_func({case!r}, bench.time_func(keep_gc={keep_gc!r}, meter=meter))
 finally:
     bench.teardown()
 """

@@ -136,3 +136,35 @@ def test_pyperf_worker_waits_for_a_jax_numpy_tree_on_cuda(tmp, monkeypatch, jax)
     """)
     )
     _run_cuda_case(tmp, monkeypatch, ["suite.py"], "bx:jax")
+
+
+def test_asv_worker_captures_the_cupy_stream_selected_in_setup(tmp, monkeypatch, cupy):
+    suite = tmp / "benchmarks"
+    suite.mkdir()
+    (suite / "__init__.py").write_text("")
+    (suite / "stream.py").write_text(
+        textwrap.dedent("""
+        import cupy
+
+        class Matmul:
+            setup_scope = "sample"
+
+            def setup(self):
+                if not hasattr(self, "stream"):
+                    self.stream = cupy.cuda.Stream(non_blocking=True)
+                self.previous = cupy.cuda.get_current_stream()
+                self.stream.use()
+                self.x = cupy.ones((64, 64), dtype=cupy.float32)
+                self.stream.synchronize()
+                self.meter = "bx:cupy"
+
+            def time_matmul(self):
+                assert cupy.cuda.get_current_stream() == self.stream
+                return self.x @ self.x
+
+            def teardown(self):
+                self.previous.use()
+                assert self.stream.done
+    """)
+    )
+    _run_cuda_case(tmp, monkeypatch, [".", "--adapter", "asv", "--suite", "benchmarks"], "bx:cupy")
