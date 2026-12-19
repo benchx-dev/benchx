@@ -14,6 +14,7 @@ import pytest
 
 from benchx import cli
 from benchx.adapters import benchx_params as params
+from conftest import git
 
 
 @pytest.fixture
@@ -198,3 +199,38 @@ def test_pytest_worker_waits_for_torch_on_the_current_cuda_device(tmp, monkeypat
     """)
     )
     _run_cuda_case(tmp, monkeypatch, ["benchmarks", "--adapter", "pytest-benchmark"], "bx:torch-cuda")
+
+
+def test_torch_cpu_and_cuda_variants_compare_with_a_meter_warning(tmp, monkeypatch, torch, capsys):
+    monkeypatch.setenv("PATH", str(Path(sys.executable).parent), prepend=os.pathsep)
+    (tmp / "suite.py").write_text(
+        textwrap.dedent("""
+        def prepare(device):
+            import torch
+            global x
+            x = torch.ones((64, 64), device=device)
+            if device == "cuda":
+                torch.cuda.synchronize()
+                return "bx:torch-cuda"
+
+        def bench_matmul(device):
+            return x @ x
+
+        bench_matmul.params = ["cpu", "cuda"]
+        bench_matmul.param_names = ["device"]
+        bench_matmul.meter_for = prepare
+    """)
+    )
+    git(tmp, "init", "-q")
+    git(tmp, "add", "suite.py")
+    git(tmp, "commit", "-qm", "suite")
+    flags = ["--processes", "1", "--values", "2", "--loops", "3", "--warmups", "1"]
+    target = ["compare", ".", "--profile", "variants", "--adapter", "pyperf", "--suite", "suite.py"]
+    options = ["--baseline", "'cpu'", "--no-project", "--no-ingest", "--rounds", "2", "--min-rounds", "2", "--json"]
+    assert cli.main([*target, *options, *flags]) == cli.EXIT_OK
+    doc = json.loads(capsys.readouterr().out)
+    assert not doc["failed_invariants"]
+    (unit,) = doc["units"]
+    assert unit["details"]["rounds"] == 2
+    (warning,) = unit["caveats"]
+    assert "baseline none" in warning and "bx:torch-cuda" in warning and "per-call" in warning

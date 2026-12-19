@@ -174,7 +174,7 @@ def test_projections_that_break_a_rule_are_refused(axis, paths, message):
 def test_a_profile_is_named_after_itself_and_its_policy():
     """Both names enter comparison_fingerprint: editing either gives new series."""
     revisions = compare.PROFILES["revisions"]
-    assert revisions.identity_schema == "benchx/profile/revisions/v1+benchx/benchx-identity/v1"
+    assert revisions.identity_schema == "benchx/profile/revisions/v2+benchx/benchx-identity/v1"
     a, b = history(), history({**DEFAULT, "identity_schema": "benchx/default/v2"})
     assert a.apply(ARROW).identity == b.apply(ARROW).identity
     assert a.series_fingerprint(a.apply(ARROW), "wall-time", identity.MEDIAN) != b.series_fingerprint(
@@ -186,7 +186,7 @@ def test_the_variants_profile_follows_one_workload_parameter():
     """Its axis is the parameter, added per comparison; the rest of the result, tree included, must match."""
     assert compare.PROFILES["variants"].axis == []
     variants = compare.profile_projection("variants", parameter="role")
-    assert variants.identity_schema == "benchx/profile/variants/v1+benchx/benchx-identity/v1"
+    assert variants.identity_schema == "benchx/profile/variants/v2+benchx/benchx-identity/v1"
     assert variants.axis == ["/coordinates/workload/parameters/role"]
     doc = copy.deepcopy(ARROW)
     doc["coordinates"]["workload"]["parameters"] = {"role": "'baseline'", "size": "1000"}
