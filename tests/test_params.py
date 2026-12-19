@@ -2,7 +2,9 @@
 
 import gc
 import re
+import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -222,3 +224,151 @@ def test_timed_loop_with_keep_gc_leaves_the_collector_as_found(restore_gc, befor
     gc.enable() if before else gc.disable()
     params.timed_loop(lambda: seen.append(gc.isenabled()), keep_gc=True)(3)
     assert seen == [before] * 3 and gc.isenabled() is before
+
+
+@pytest.mark.parametrize("names", [[], ["backend", "size"], ["renamed", "other"]])
+def test_meter_for_gets_the_live_values_of_each_combination(names):
+    lib = {"xp": "jax.numpy"}  # unhashable
+    values, _, _ = params.normalize([[lib, {}], [10, 20]], names)
+    source = SimpleNamespace(meter_for=lambda xp, n: "bx:jax" if xp is lib and n == 20 else None)
+    assert [params.meter_choice([source], params.combination(values, i)) for i in range(4)] == [
+        None,
+        "bx:jax",
+        None,
+        None,
+    ]
+
+
+def test_the_first_meter_declaration_wins_including_none():
+    absent = SimpleNamespace()
+    fixed = SimpleNamespace(meter="bx:jax")
+    selector = SimpleNamespace(meter_for=lambda: "bx:cupy")
+    assert params.meter_choice([absent], ()) is None
+    assert params.meter_choice([absent, selector, fixed], ()) == "bx:cupy"
+    assert params.meter_choice([fixed, selector], ()) == "bx:jax"
+    assert params.meter_choice([SimpleNamespace(meter=None), fixed], ()) is None
+    fixed.meter_for = lambda: None
+    assert params.meter_choice([selector, fixed], ()) == "bx:cupy"
+    with pytest.raises(ValueError, match="meter and meter_for"):
+        params.meter_choice([fixed], ())
+    with pytest.raises(TypeError, match="meter_for must be callable"):
+        params.meter_choice([SimpleNamespace(meter_for=None)], ())
+
+
+def test_only_the_selected_builtin_is_imported(monkeypatch):
+    waits = []
+    monkeypatch.setitem(sys.modules, "jax", SimpleNamespace(block_until_ready=waits.append))
+    monkeypatch.setitem(sys.modules, "cupy", None)
+    monkeypatch.setitem(sys.modules, "torch", None)
+    module = SimpleNamespace(benchx_register_meters=lambda registry: pytest.fail("unexpected hook"))
+    assert params.resolve_meter(None, module) is None
+    meter = params.resolve_meter("bx:jax", module)
+    tree = {"x": [object(), object()]}
+    meter.sync(tree)
+    assert meter.name == "bx:jax" and waits == [tree] and waits[0] is tree
+    with pytest.raises(ValueError, match="unknown meter"):
+        params.resolve_meter("bx:missing", module)
+
+
+@pytest.mark.parametrize("name, library", [("bx:jax", "jax"), ("bx:torch-cuda", "torch"), ("bx:cupy", "cupy")])
+def test_unavailable_meter_names_the_library(monkeypatch, name, library):
+    monkeypatch.setitem(sys.modules, library, None)
+    with pytest.raises(ImportError, match=f"{name}.*{library}"):
+        params.resolve_meter(name)
+
+
+@pytest.mark.parametrize("choice", ["bx:cupy", "lab:cupy-stream", "instance"])
+def test_cupy_stream_is_captured_once_per_case(monkeypatch, choice):
+    captures, waits, hooks = [], [], []
+
+    def get_current_stream():
+        captured = cupy.cuda.device
+        captures.append(captured)
+        return SimpleNamespace(synchronize=lambda: waits.append(captured))
+
+    cupy = SimpleNamespace(cuda=SimpleNamespace(get_current_stream=get_current_stream))
+    monkeypatch.setitem(sys.modules, "cupy", cupy)
+
+    class CuPyStreamMeter:
+        name = "lab:cupy-stream"
+
+        def __init__(self):
+            self.stream = cupy.cuda.get_current_stream()
+
+        def sync(self, value):
+            self.stream.synchronize()
+
+    def register(registry):
+        hooks.append(cupy.cuda.device)
+        registry.register(CuPyStreamMeter())
+
+    module = SimpleNamespace(benchx_register_meters=register)
+    meters = []
+    for device in [0, 1]:
+        cupy.cuda.device = device
+        meters.append(params.resolve_meter(CuPyStreamMeter() if choice == "instance" else choice, module))
+    assert hooks == ([0, 1] if choice == "lab:cupy-stream" else [])
+    for meter in meters:
+        assert meter.name == ("bx:cupy" if choice == "bx:cupy" else "lab:cupy-stream")
+        meter.sync(None)
+        meter.sync(object())
+    assert captures == [0, 1] and waits == [0, 0, 1, 1]
+    with pytest.raises(ValueError, match="unknown meter 'lab:cupy-stream'"):
+        params.resolve_meter("lab:cupy-stream", SimpleNamespace())
+
+
+def test_torch_wait_uses_the_current_device_and_takes_no_arguments(monkeypatch):
+    waits = []
+    cuda = SimpleNamespace(synchronize=lambda: waits.append(cuda.device))
+    monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(cuda=cuda))
+    for device in [0, 1]:
+        cuda.device = device
+        meter = params.resolve_meter("bx:torch-cuda")
+        assert meter.name == "bx:torch-cuda"
+        meter.sync(None)
+        meter.sync(object())
+    assert waits == [0, 0, 1, 1]
+
+
+@pytest.mark.parametrize(
+    "obj, error, message",
+    [
+        (object(), TypeError, "instance"),
+        (SimpleNamespace(name=2), TypeError, "string name"),
+        (SimpleNamespace(name=" "), TypeError, "nonempty"),
+        (SimpleNamespace(name="bx:jax", sync=str), ValueError, "reserved"),
+        (SimpleNamespace(name="pad ", sync=str), ValueError, "whitespace"),
+        (SimpleNamespace(name="two\nlines", sync=str), ValueError, "newlines"),
+        (SimpleNamespace(name="bad", sync=42), TypeError, "callable sync"),
+        (SimpleNamespace(name="bad", sync=lambda: None), TypeError, "accept sync"),
+        (type("NotAnInstance", (), {"name": "lab:class", "sync": str}), TypeError, "instance"),
+    ],
+)
+def test_invalid_meter_instances_fail_even_in_an_unused_registration(obj, error, message):
+    with pytest.raises(error, match=message):
+        params.resolve_meter(obj)
+    module = SimpleNamespace(benchx_register_meters=lambda registry: registry.register(obj))
+    with pytest.raises(error, match=message):
+        params.resolve_meter("lab:other", module)
+
+
+def test_duplicate_registration_and_invalid_hook_are_refused():
+    def register(registry):
+        meter = SimpleNamespace(name="lab:example", sync=lambda value: None)
+        registry.register(meter)
+        registry.register(meter)
+
+    with pytest.raises(ValueError, match="duplicate meter name 'lab:example'"):
+        params.resolve_meter("lab:example", SimpleNamespace(benchx_register_meters=register))
+    with pytest.raises(TypeError, match="benchx_register_meters must be callable"):
+        params.resolve_meter("lab:example", SimpleNamespace(benchx_register_meters=None))
+
+
+def test_a_registration_does_not_outlive_its_case():
+    # Some extension callables (like str) have no inspectable signature.
+    meter = SimpleNamespace(name="lab:example", sync=str)
+    module = SimpleNamespace(benchx_register_meters=lambda registry: registry.register(meter))
+    assert params.resolve_meter("lab:example", module) is meter
+    module.benchx_register_meters = lambda registry: None
+    with pytest.raises(ValueError, match="unknown meter 'lab:example'"):
+        params.resolve_meter("lab:example", module)
