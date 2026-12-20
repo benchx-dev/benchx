@@ -107,7 +107,7 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "paths": { "$ref": "urn:benchx:schema:identity-policy:0.1.0#/properties/paths" },
+        "paths": { "$ref": "urn:benchx:schema:identity-policy:0.1.0#/$defs/paths" },
         "profiles": {
           "type": "object",
           "propertyNames": { "enum": ["revisions", "environments", "variants"] },
@@ -115,7 +115,7 @@
             "type": "object",
             "additionalProperties": false,
             "properties": {
-              "paths": { "$ref": "urn:benchx:schema:identity-policy:0.1.0#/properties/paths" }
+              "paths": { "$ref": "urn:benchx:schema:identity-policy:0.1.0#/$defs/paths" }
             }
           }
         }
