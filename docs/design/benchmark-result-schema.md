@@ -230,23 +230,11 @@ Percentiles are estimators, not quantities: tracked p99 latency is quantity `lat
 
 ### 4.5 Estimators and compound outputs
 
-Declare estimator name, method version, optional value-altering parameters (e.g.
-percentile interpolation) and input level (`observations` or `estimates`).
-Projects configure estimators independently of identity policy. Each contributes
-separately to `series_fingerprint` (§4.3).
+Declare estimator name, method version, optional value-altering parameters (e.g. percentile interpolation), and input level (`observations` or `estimates`). Projects configure estimators independently of identity policy. Each contributes separately to `series_fingerprint` (§4.3).
 
-Given sufficient observations, the server derives one point per configured
-estimator it can compute. Results with only producer estimates join series
-only for the estimators the producer reported. Adding an estimator backfills
-eligible batches without changing results, policy or existing series.
+Given sufficient observations, the server derives one point per configured estimator it can compute. Results with only producer estimates join series only for the estimators the producer reported. Adding an estimator backfills eligible batches without changing results, policy, or existing series.
 
-**Compound estimators** include input roles and quantities in
-`estimator_fingerprint`. Separately map roles to stable `(producer, ingest_key)`
-inputs in `provenance.references` to disambiguate candidates without affecting
-identity. Inputs may be any results with the same `run_key`, including
-siblings (CPU/GPU critical time) or results of distinct attempts
-(Narwhals-over-pandas role variants or cross-machine anchors). Paired
-observations carry matching group/ordinal or pair keys.
+**Compound estimators** include input roles and quantities in `estimator_fingerprint`. Separately map roles to stable `(producer, ingest_key)` inputs in `provenance.references` to disambiguate candidates without affecting identity. Inputs may be any results with the same `run_key`, including siblings (CPU/GPU critical time) or results of distinct attempts (Narwhals-over-pandas role variants or cross-machine anchors). Paired observations carry matching group/ordinal or pair keys.
 
 ```json
 {
@@ -263,43 +251,21 @@ observations carry matching group/ordinal or pair keys.
 }
 ```
 
-**Creating a compound.** Once immutable inputs are stored, produce an ordinary
-result for a separate quantity.
+**Creating a compound.** Once immutable inputs are stored, produce an ordinary result for a separate quantity.
 
 1. Resolve roles within one run and record references as above.
-2. Require shared subject revision and tree, pins, environment and protocol
-   except input-specific instrumentation (`protocol.timer`,
-   `protocol.synchronization`, `protocol.probe`). Require equal `round` across
-   attempts. Keep instrumentation on inputs and shared keys on the compound.
-   Rely on attempt integrity (§5.3) or the cross-attempt profile (§5.5).
-3. Pair equal observation counts by ordinal or pair key. Profiles require
-   interleaving and equal repetitions for pairing.
-4. Apply the rule (e.g. CPU/GPU `max` or Narwhals/native ratio) to each pair.
-   Keep the structured batch with ordinals. Declare `measurement.derivation` as
-   an estimator with `input_level: observations`.
-5. Supply an ordinary producer estimate such as `median`. Projects can derive
-   others later.
-6. Retain shared coordinates and omit differences such as `parameters.role`. Put
-   the new quantity in measurement. Keep `attempt_key` for siblings or assign a
-   fresh key in the same run across attempts.
+2. Require shared subject revision and tree, pins, environment, and protocol except input-specific instrumentation (`protocol.timer`, `protocol.synchronization`, `protocol.probe`). Require equal `round` across attempts. Keep instrumentation on inputs and shared keys on the compound. Rely on attempt integrity (§5.3) or the cross-attempt profile (§5.5).
+3. Pair equal observation counts by ordinal or pair key. Profiles require interleaving and equal repetitions for pairing.
+4. Apply the rule (e.g. CPU/GPU `max` or Narwhals/native ratio) to each pair. Keep the structured batch with ordinals. Declare `measurement.derivation` as an estimator with `input_level: observations`.
+5. Supply an ordinary producer estimate such as `median`. Projects can derive others later.
+6. Retain shared coordinates and omit differences such as `parameters.role`. Put the new quantity in measurement. Keep `attempt_key` for siblings or assign a fresh key in the same run across attempts.
 7. Ingest normally, leaving inputs intact.
 
-Retained batches allow the runner to compute immediately or the comparator to
-backfill history. For tracked overhead, ingest the comparator’s compound under
-its own producer for a series with one point per revision. For one-off
-questions, return only a comparison-document value. Identical inputs and
-versioned declarations yield the same series regardless of producer. Changing a
-rule or estimator parameter creates a separate series.
+Retained batches allow the runner to compute immediately or the comparator to backfill history. For tracked overhead, ingest the comparator's compound under its own producer for a series with one point per revision. For one-off questions, return only a comparison-document value. Identical inputs and versioned declarations yield the same series regardless of producer. Changing a rule or estimator parameter creates a separate series.
 
-Paired inputs require the pairwise batch. Use `input_level: estimates` only
-when inputs have no observations or do not pair. It yields an estimate
-without a batch. A ratio of minima is a comparison statistic over two series
-or a separate estimate-level compound with its own series. See
-`examples/narwhals-overhead-ratio.json` for the tracked form.
+Paired inputs require the pairwise batch. Use `input_level: estimates` only when inputs have no observations or do not pair. It yields an estimate without a batch. A ratio of minima is a comparison statistic over two series or a separate estimate-level compound with its own series. See `examples/narwhals-overhead-ratio.json` for the tracked form.
 
-Keep indexing scalar. `median([cpu_times, gpu_times])` yields separate
-`cpu-time` and `gpu-time` results. Preserve vectors, covariance and
-multidimensional evidence as artifacts (§7).
+Keep indexing scalar. `median([cpu_times, gpu_times])` yields separate `cpu-time` and `gpu-time` results. Preserve vectors, covariance, and multidimensional evidence as artifacts (§7).
 
 ## 5. Result contract
 
@@ -323,10 +289,7 @@ Derived `series_point` rows live outside the result. Statuses are:
 - `error`: no usable estimate or constraint;
 - `skipped`: the harness explicitly skipped this known workload variant.
 
-A missing row means unreported. The runner or scheduler manifest distinguishes
-loss from unplanned work. Detectors default to excluding partial, censored,
-error, skipped and quarantined results. Dirty flags and tree ids inform policy
-for non-clean results (§4.1).
+A missing row means unreported. The runner or scheduler manifest distinguishes loss from unplanned work. Detectors default to excluding partial, censored, error, skipped, and quarantined results. Dirty flags and tree ids inform policy for non-clean results (§4.1).
 
 ### 5.2 Example ingest object
 
@@ -509,81 +472,32 @@ After accepting the Arrow message above, the server may materialize points such 
 
 **Attempts and keys**
 
-- Link quantities from one harness invocation by `attempt_key` and corresponding
-  observations by group/ordinal or pair keys.
-- **Attempt integrity.** Siblings must agree on project, designated source,
-  subject and benchmark revisions, dirty flags, tree ids, workload variant,
-  subject descriptor, environment identity and system, and `run_key`.
-  Disagreement with a stored sibling is an *attempt conflict* (§5.4). Quantity,
-  resource selection (e.g. GPUs 0 and 1 on one host) and quantity-specific
-  instrumentation may differ.
-- **Code identity.** Matching `subject_tree` ids establish identical subject
-  code for local comparisons. The same applies to `benchmark_tree`. A dirty
-  checkout differs from HEAD but retains one tree across unchanged rounds.
-  History and detection use revision. Projects decide how to chart non-clean
-  runs using tree ids for annotation.
-- **Grouping.** Run authors supply `run_key` and an optional string map
-  `provenance.labels` such as `{"env": "numpy-2.0"}` for side selection.
-  Executors mint globally namespaced `attempt_key` values (e.g. URI-like
-  keys or UUIDs).
-  Producers preserve or deterministically map them. Keys and labels stay outside
-  identity. Identical `(producer, ingest_key)` retries return the stored result.
-  Changed payloads conflict.
-- **Pairing.** Match `procedure.round` across attempts (UC-03) and pair keys
-  across structured observations. The run author assigns monotonically
-  increasing rounds within each run. Retries keep the round with a new attempt
-  key. Putting rounds in protocol would split series.
-- **Order.** `protocol.schedule` describes the intended schedule (Appendix B).
-  `procedure.slot` records the attempt’s actual position across all sides.
-  Comparators can check alternating or random schedules and regress estimates
-  on slot to detect drift. For observation-level interleaving (e.g. Google
-  Benchmark randomization), use each observation’s own `slot` and `pair` instead.
-- **Time.** Require `provenance.started_at` on every result. Only measurement
-  start on the producer’s clock orders attempts across runs. Never use ingest
-  time.
-- **Decisions.** Keep comparison ratios, confidence bounds and faster/slower
-  classifications in the [comparison document](comparator.md). Ground truth
-  stays with the runner. Emit derived error norms or mismatch counts as sibling
-  quantities and `pass` or `fail` as `quality.validation.correctness`. Policy
-  determines the response.
-- **Ownership.** Source, variant and quantity must share a project. Subject
-  revision belongs to the designated source. Pin only components that policy
-  treats as identity in the subject descriptor. A full dependency manifest,
-  if supplied, belongs in provenance as an artifact.
-- **Artifacts.** Store large batches, covariance matrices, profiles and
-  histograms externally with media type, URI and checksum. Migrations preserve
-  mapping version and source payload reference.
+- Link quantities from one harness invocation by `attempt_key` and corresponding observations by group/ordinal or pair keys.
+- **Attempt integrity.** Siblings must agree on project, designated source, subject and benchmark revisions, dirty flags, tree ids, workload variant, subject descriptor, environment identity and system, and `run_key`. Disagreement with a stored sibling is an *attempt conflict* (§5.4). Quantity, resource selection (e.g. GPUs 0 and 1 on one host), and quantity-specific instrumentation may differ.
+- **Code identity.** Matching `subject_tree` ids establish identical subject code for local comparisons. The same applies to `benchmark_tree`. A dirty checkout differs from HEAD but retains one tree across unchanged rounds. History and detection use revision. Projects decide how to chart non-clean runs using tree ids for annotation.
+- **Grouping.** Run authors supply `run_key` and an optional string map `provenance.labels` such as `{"env": "numpy-2.0"}` for side selection. Executors mint globally namespaced `attempt_key` values (e.g. URI-like keys or UUIDs). Producers preserve or deterministically map them. Keys and labels stay outside identity. Identical `(producer, ingest_key)` retries return the stored result. Changed payloads conflict.
+- **Pairing.** Match `procedure.round` across attempts (UC-03) and pair keys across structured observations. The run author assigns monotonically increasing rounds within each run. Retries keep the round with a new attempt key. Putting rounds in protocol would split series.
+- **Order.** `protocol.schedule` describes the intended schedule (Appendix B). `procedure.slot` records the attempt's actual position across all sides. Comparators can check alternating or random schedules and regress estimates on slot to detect drift. For observation-level interleaving (e.g. Google Benchmark randomization), use each observation's own `slot` and `pair` instead.
+- **Time.** Require `provenance.started_at` on every result. Only measurement start on the producer's clock orders attempts across runs. Never use ingest time.
+- **Decisions.** Keep comparison ratios, confidence bounds, and faster/slower classifications in the [comparison document](comparator.md). Ground truth stays with the runner. Emit derived error norms or mismatch counts as sibling quantities and `pass` or `fail` as `quality.validation.correctness`. Policy determines the response.
+- **Ownership.** Source, variant, and quantity must share a project. Subject revision belongs to the designated source. Pin only components that policy treats as identity in the subject descriptor. A full dependency manifest, if supplied, belongs in provenance as an artifact.
+- **Artifacts.** Store large batches, covariance matrices, profiles, and histograms externally with media type, URI, and checksum. Migrations preserve mapping version and source payload reference.
 
 Physical partitioning and indexes are implementation choices; global idempotency must hold regardless.
 
 ### 5.4 Ingest contract
 
-Deployments choose the transport. The §5.2 message must support **file drop**,
-where a store ingests a directory of saved results later.
+Deployments choose the transport. The §5.2 message must support **file drop**, where a store ingests a directory of saved results later.
 
-- **Acknowledge only once validated, durably stored and queryable.** The
-  producer can discard its copy on acknowledgment.
-- **Create entities on first use.** Create projects, sources, variants,
-  quantities and revisions automatically. Materialize series and points without
-  mutating results. Reject unit changes as *unit conflicts* at ingest (rule 12).
-- **Accept late, duplicate and out-of-order delivery indefinitely**, including
-  offline and weekly batches.
-- **Respond per document.** N documents have N independent outcomes. Batches are
-  non-atomic and preserve `attempt_key` across framing.
-- **Return machine-readable codes** covering at least *malformed*, *idempotency
-  conflict* (changed payload for one `(producer, ingest_key)`), *unit conflict*,
-  *identity violation*, *attempt conflict* (§5.3) and *quarantined* (accepted
-  pending review and withheld). Identity violations include mismatched
-  coordinate and revision sources, conflicting primary and top-level sources,
-  and supplied series ids or fingerprints.
+- **Acknowledge only once validated, durably stored, and queryable.** The producer can discard its copy on acknowledgment.
+- **Create entities on first use.** Create projects, sources, variants, quantities, and revisions automatically. Materialize series and points without mutating results. Reject unit changes as *unit conflicts* at ingest (rule 12).
+- **Accept late, duplicate, and out-of-order delivery indefinitely**, including offline and weekly batches.
+- **Respond per document.** N documents have N independent outcomes. Batches are non-atomic and preserve `attempt_key` across framing.
+- **Return machine-readable codes** covering at least *malformed*, *idempotency conflict* (changed payload for one `(producer, ingest_key)`), *unit conflict*, *identity violation*, *attempt conflict* (§5.3), and *quarantined* (accepted pending review and withheld). Identity violations include mismatched coordinate and revision sources, conflicting primary and top-level sources, and supplied series ids or fingerprints.
 
 ### 5.5 Comparison profiles
 
-A **profile** checks results sharing one `run_key` before comparison. This
-built-in projection (§4.3) reuses policy roles with a chosen axis and the
-invariants below. Each use case in `docs/use-cases/` names a profile. The
-comparator validates it before producing a comparison document and refuses
-invalid comparisons. Producers never declare profiles or add profile fields.
+A **profile** checks results sharing one `run_key` before comparison. This built-in projection (§4.3) reuses policy roles with a chosen axis and the invariants below. Each use case in `docs/use-cases/` names a profile. The comparator validates it before producing a comparison document and refuses invalid comparisons. Producers never declare profiles or add profile fields.
 
 | Profile | Varies | Must agree | Invariants checked over the run |
 |---|---|---|---|
@@ -593,70 +507,27 @@ invalid comparisons. Producers never declare profiles or add profile fields.
 | `environments` ([UC-04](../use-cases/UC-04-cross-env.md)) | one pinned component, subject configuration, or `environment.system` field, named by `labels` | subject revision, workload variant, host environment, protocol | exactly two label values whose reported coordinates differ; equal attempt counts per label; sides alternate by `procedure.slot` |
 | `cross-machine` (template example, pending a use case) | environment identity | subject tree id, workload variant, subject configuration | each side references an anchor result from the same run via `provenance.references` |
 
-**Choose sides at comparison time.** Workload parameters are always recorded.
-Callers can vary any combination, such as `stable` for a sort-algorithm study
-or `fast_path` for a fast-path deficit. UC-02’s `--baseline`
-and `--variant` use `role` by convention. Each joint assignment forms one side
-and other coordinates must match. `two-sides` requires exactly two assignments.
-In a 2×2 design, vary `role` within each `size`. Varying `{role, size}` together
-yields four sides and fails. Unplanned comparisons work if evidence satisfies
-the profile. Planning guarantees interleaving.
+**Choose sides at comparison time.** Workload parameters are always recorded. Callers can vary any combination, such as `stable` for a sort-algorithm study or `fast_path` for a fast-path deficit. UC-02's `--baseline` and `--variant` use `role` by convention. Each joint assignment forms one side and other coordinates must match. `two-sides` requires exactly two assignments. In a 2×2 design, vary `role` within each `size`. Varying `{role, size}` together yields four sides and fails. Unplanned comparisons work if evidence satisfies the profile. Planning guarantees interleaving.
 
-**Local-only comparisons.** For `single-run`, `variants`, `revisions` and
-`environments`, label comparisons involving any non-`clean` side, name those
-sides and keep the comparison out of tracked history. Tree ids establish
-consistency without commits. UC-03 §10 permits uncommitted changes against HEAD
-or another revision (one-off and Arrow local stories). Under `revisions`,
-`unknown` state means no tree id, so the comparator cannot distinguish sides or
-detect edits. The one-tree-per-side check fails and affected units receive no
-verdict.
+**Local-only comparisons.** For `single-run`, `variants`, `revisions`, and `environments`, label comparisons involving any non-`clean` side, name those sides, and keep the comparison out of tracked history. Tree ids establish consistency without commits. UC-03 §10 permits uncommitted changes against HEAD or another revision (one-off and Arrow local stories). Under `revisions`, `unknown` state means no tree id, so the comparator cannot distinguish sides or detect edits. The one-tree-per-side check fails and affected units receive no verdict.
 
-**Benchmark identity** ([runner schemas](runner-schema.md) §3.3) depends on
-checkout location.
+**Benchmark identity** ([runner schemas](runner-schema.md) §3.3) depends on checkout location.
 
-- Outside the subject checkout, `benchmark_tree` is the suite file’s own id. It
-  differs from `subject_tree` even in another checkout with the same URI. For
-  `revisions` and `variants` require one file across sides and rounds
-  (`one-benchmark-tree`, UC-03 and UC-02 §5). Mapping revisions to declared
-  versions can hide commits, and `benchmark_dirty` checks the file only
-  against its own HEAD.
-- An in-tree suite shares `subject_tree`, source and revision. Equal trees with
-  different `benchmark.source` and `source` values are malformed. Under
-  `revisions` the tree may vary with the subject. Check in-tree benchmark
-  changes only through recorded function versions (declared values or source
-  hashes in `protocol.asv.benchmark_version` or
-  `protocol.pyperf.benchmark_version`). These must match like all other protocol
-  fields. Under `variants` an edit changes the shared subject tree and fails
-  `sides-agree`.
-- Missing `benchmark_tree` exempts a result from this rule. Thin results (§4.1)
-  can use `single-run`, `variants` and `revisions` within one run. Other
-  profiles require full environment identity.
+- Outside the subject checkout, `benchmark_tree` is the suite file's own id. It differs from `subject_tree` even in another checkout with the same URI. For `revisions` and `variants` require one file across sides and rounds (`one-benchmark-tree`, UC-03, and UC-02 §5). Mapping revisions to declared versions can hide commits, and `benchmark_dirty` checks the file only against its own HEAD.
+- An in-tree suite shares `subject_tree`, source, and revision. Equal trees with different `benchmark.source` and `source` values are malformed. Under `revisions` the tree may vary with the subject. Check in-tree benchmark changes only through recorded function versions (declared values or source hashes in `protocol.asv.benchmark_version` or `protocol.pyperf.benchmark_version`). These must match like all other protocol fields. Under `variants` an edit changes the shared subject tree and fails `sides-agree`.
+- Missing `benchmark_tree` exempts a result from this rule. Thin results (§4.1) can use `single-run`, `variants`, and `revisions` within one run. Other profiles require full environment identity.
 
-Viewers and comparators must handle multiple attempts at the same coordinates
-and revision. Each contributes its own point. List every consumed
-`(producer, ingest_key)` in comparison documents to support reuse of saved
-baselines by reference (Arrow local).
+Viewers and comparators must handle multiple attempts at the same coordinates and revision. Each contributes its own point. List every consumed `(producer, ingest_key)` in comparison documents to support reuse of saved baselines by reference (Arrow local).
 
-Ad hoc trends order by run, `round` and `started_at`. They mix code unless the
-projection matches subject trees (§4.3). Neither timestamps nor counters
-establish code identity.
+Ad hoc trends order by run, `round`, and `started_at`. They mix code unless the projection matches subject trees (§4.3). Neither timestamps nor counters establish code identity.
 
 ## 6. Migration contract
 
-Record observation shape (structured, flat or absent), native attempt sharing
-across quantities, whether benchmark and subject revisions are distinguishable,
-coordinate completeness under target policy and summary type (typed,
-source-defined or absent).
+Record observation shape (structured, flat, or absent), native attempt sharing across quantities, whether benchmark and subject revisions are distinguishable, coordinate completeness under target policy, and summary type (typed, source-defined, or absent).
 
-An import is *thin* if the source lacks coordinates required by the target
-policy. List gaps in provenance without inventing defaults. Matching thin
-imports across sources requires an approved mapping. Preserve native attempt
-ids with known grouping semantics. Otherwise assign a distinct key per result.
+An import is *thin* if the source lacks coordinates required by the target policy. List gaps in provenance without inventing defaults. Matching thin imports across sources requires an approved mapping. Preserve native attempt ids with known grouping semantics. Otherwise assign a distinct key per result.
 
-Import idempotently using the live adapters’ mapping rules. Keep payloads,
-mapping version, failures, skips and limits. Report identity collisions before
-writing and reject unit conflicts. Never copy source-local fingerprints.
-Extract parameters from names only under project rules.
+Import idempotently using the live adapters' mapping rules. Keep payloads, mapping version, failures, skips, and limits. Report identity collisions before writing and reject unit conflicts. Never copy source-local fingerprints. Extract parameters from names only under project rules.
 
 ### 6.1 Tool mapping summary
 
@@ -803,11 +674,6 @@ Protocol, `environment.system`, and procedure are open objects (§4.2). These ke
 | `duration_seconds` | procedure | Wall time spent on the attempt including warmup | `2.31` |
 | `timeout_seconds` | procedure | Limit the attempt ran under, as ordered; an attempt stopped by it is `error` with reason `timeout` | `1800` |
 
-Report innermost totals as `attempted_repetitions` and `completed_repetitions`.
-For multiple levels also report `procedure.repetition_levels` outermost first
-with `{unit, attempted, completed}` totals. The table’s example distinguishes
-losing two of twenty processes (three values each) from dropping six individual
-values. With two lost processes, `process` reports 18 of 20 completed and
-`value` reports 54 of 60. Completed counts cannot exceed attempts at any level.
+Report innermost totals as `attempted_repetitions` and `completed_repetitions`. For multiple levels also report `procedure.repetition_levels` outermost first with `{unit, attempted, completed}` totals. The table's example distinguishes losing two of twenty processes (three values each) from dropping six individual values. With two lost processes, `process` reports 18 of 20 completed and `value` reports 54 of 60. Completed counts cannot exceed attempts at any level.
 
 A `pedantic` harness mode is `calibration.mode: fixed` plus `repetitions.mode: fixed`; an `adaptive` mode is `calibration.mode: adaptive` with the minimum sample duration it enforces. Changing any `protocol` value creates a new series under the default identity policy; changing a `procedure` value never does.
