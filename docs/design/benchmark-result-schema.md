@@ -8,17 +8,13 @@
 
 ## 1. Purpose
 
-This model supports ingest, comparison and migration without assigning
-unsupported statistical meaning. Detection, alerts, thresholds, scheduling, run
-lifecycle and environment setup are outside scope.
+This model supports ingest, comparison, and migration without assigning unsupported statistical meaning. Detection, alerts, thresholds, scheduling, run lifecycle, and environment setup are outside scope.
 
 > A **measurement result** records one attempt's evidence for one quantity and workload variant, with conditions and provenance. It holds repeated measurements as observations when available; aggregate-only results are valid.
 
-An attempt can report CPU time, GPU time, peak memory and correctness
-separately, each with its own unit and a shared `attempt_key`. Retries get new
-keys.
+An attempt can report CPU time, GPU time, peak memory, and correctness separately, each with its own unit and a shared `attempt_key`. Retries get new keys.
 
-> **Reported coordinates** describe what was measured and under what conditions. They include project, designated source, benchmark identity, workload variant, subject, protocol, environment and optional resource selection. They exclude the revision axis, quantity and provenance (including attempt/run keys and timestamps).
+> **Reported coordinates** describe what was measured and under what conditions. They include project, designated source, benchmark identity, workload variant, subject, protocol, environment, and optional resource selection. They exclude the revision axis, quantity, and provenance (including attempt/run keys and timestamps).
 
 > **Comparison identity** comprises the coordinates that project policy requires to match for points to be in a series. Producers report coordinates and never declare identity or series membership.
 
@@ -26,27 +22,11 @@ keys.
 >
 > **policy(reported coordinates) × quantity × estimator**
 
-The server fingerprints reported coordinates for audit and applies a versioned
-identity policy to build indexes (§4.3). Other projections can follow different
-axes, such as kernel version. One stored batch can feed mean and median series
-(§4.5).
+The server fingerprints reported coordinates for audit and applies a versioned identity policy to build indexes (§4.3). Other projections can follow different axes, such as kernel version. One stored batch can feed mean and median series (§4.5).
 
-Each full result names two sources (§4.1 covers thin results). Top-level
-`source` and `revision` identify the subject
-axis. `benchmark` identifies the code defining and executing the workload.
-Policy normally maps its exact revision to a declared version or audited
-continuity mapping to avoid splitting history on each benchmark commit.
-Composite subjects such as Arrow–NumPy designate one axis and pin other
-components (§4.2).
+Each full result names two sources (§4.1 covers thin results). Top-level `source` and `revision` identify the subject axis. `benchmark` identifies the code defining and executing the workload. Policy normally maps its exact revision to a declared version or audited continuity mapping to avoid splitting history on each benchmark commit. Composite subjects such as Arrow–NumPy designate one axis and pin other components (§4.2).
 
-**Coordinates** describe fixed aspects of the attempt (code, build, hardware,
-kernel, C library, runtime, timer and calibration rule). **Measurements**
-include the measurand and condition measurements (such as temperature, load and
-clock frequency), each a sibling result sharing `attempt_key` (§4.4). Quantity
-identifies what the number measures; neither quantity nor estimator is a
-coordinate. Identity policy, not field placement, decides whether a coordinate
-splits history: a Parquet-read study may ignore kernel and glibc versions while
-a `malloc` study must match glibc because it is under test.
+**Coordinates** describe fixed aspects of the attempt (code, build, hardware, kernel, C library, runtime, timer, and calibration rule). **Measurements** include the measurand and condition measurements (such as temperature, load, and clock frequency), each a sibling result sharing `attempt_key` (§4.4). Quantity identifies what the number measures; neither quantity nor estimator is a coordinate. Identity policy, not field placement, decides whether a coordinate splits history: a Parquet-read study may ignore kernel and glibc versions while a `malloc` study must match glibc because it is under test.
 
 For example, consider this Apache Arrow series.
 
@@ -59,14 +39,9 @@ For example, consider this Apache Arrow series.
 - protocol: protocol version and the warmup/calibration strategy;
 - environment: runner `bench-01` with a specified CPU and core policy, running Python 3.12; resource selection: absent, or a GPU UUID/device index for a per-device result.
 
-Each revision contributes zero or more results. Here, changing parameters,
-quantity, protocol, environment identity or estimator splits out into a new series. Changing
-only the estimator keeps the same coordinates. This policy ignores kernel and
-glibc changes. Run and attempt keys and timestamps never split history.
+Each revision contributes zero or more results. Here, changing parameters, quantity, protocol, environment identity, or estimator splits out into a new series. Changing only the estimator keeps the same coordinates. This policy ignores kernel and glibc changes. Run and attempt keys and timestamps never split history.
 
-Scalar indexes support series lookup, revision ordering, plots, batch
-inspection, grouping by attempt and producer tracing. Richer evidence needs no
-dedicated tables.
+Scalar indexes support series lookup, revision ordering, plots, batch inspection, grouping by attempt, and producer tracing. Richer evidence needs no dedicated tables.
 
 ## 2. Vocabulary
 
@@ -99,33 +74,18 @@ In metrology, the quantity intended for a workload variant at a revision is the 
 
 ## 3. Design rules
 
-1. **Report facts.** Producers leave comparison identity and series assignment
-   to policy (§4.3).
-2. **Follow subject revision.** Ingest time cannot order history. Dirty state
-   belongs to results (§4.1).
-3. **One quantity per result.** Emit each named scalar quantity and unit as a
-   separate result linked by `attempt_key`, splitting tuple outputs.
-4. **Separate placement from identity.** Classify facts by meaning. Change
-   history grouping through a new policy without rewriting results or mappings
-   (§§4.2–4.3).
-5. **Identify host and resource separately.** Environment identifies the shared
-   host; optional resource selection identifies the CPU set, GPU or partition a
-   result applies to.
-6. **Prefer observations.** Accept aggregate-only history marked
-   producer-supplied.
-7. **Type summaries.** Distinguish estimates, statistics, uncertainty, intervals
-   and opaque bounds (§5.3).
-8. **Normalize before storage.** Use case-sensitive UCUM when possible. Keep
-   original units in provenance.
-9. **Make ingest auditable and idempotent.** Use stable namespaced producer
-   identity. Exclude software version from the key (§5.4).
-10. **Keep grouping in provenance.** The run author assigns `run_key` and
-    executor assigns namespace-qualified `attempt_key`. Neither affects
-    identity.
-11. **Separate decision policy.** Direction, thresholds, guard bands,
-    correctness verdicts and alerts neither affect identity nor imply a verdict.
-12. **Extend quantities by configuration.** Meaning and unit become immutable on
-    first use (§4.4).
+1. **Report facts.** Producers leave comparison identity and series assignment to policy (§4.3).
+2. **Follow subject revision.** Ingest time cannot order history. Dirty state belongs to results (§4.1).
+3. **One quantity per result.** Emit each named scalar quantity and unit as a separate result linked by `attempt_key`, splitting tuple outputs.
+4. **Separate placement from identity.** Classify facts by meaning. Change history grouping through a new policy without rewriting results or mappings (§§4.2–4.3).
+5. **Identify host and resource separately.** Environment identifies the shared host; optional resource selection identifies the CPU set, GPU, or partition a result applies to.
+6. **Prefer observations.** Accept aggregate-only history marked producer-supplied.
+7. **Type summaries.** Distinguish estimates, statistics, uncertainty, intervals, and opaque bounds (§5.3).
+8. **Normalize before storage.** Use case-sensitive UCUM when possible. Keep original units in provenance.
+9. **Make ingest auditable and idempotent.** Use stable namespaced producer identity. Exclude software version from the key (§5.4).
+10. **Keep grouping in provenance.** The run author assigns `run_key` and executor assigns namespace-qualified `attempt_key`. Neither affects identity.
+11. **Separate decision policy.** Direction, thresholds, guard bands, correctness verdicts, and alerts neither affect identity nor imply a verdict.
+12. **Extend quantities by configuration.** Meaning and unit become immutable on first use (§4.4).
 13. **Record observed coordinates.** Keep requests in the cited work order (§4.2).
 
 ## 4. Minimal schema
@@ -144,34 +104,13 @@ In metrology, the quantity intended for a workload variant at a revision is the 
 | `series_point` | one entry of a series: the estimate one result contributes, recording which result and which series | unique `(series_fingerprint, producer, ingest_key)`; rebuildable |
 | `benchmark_result` | immutable producer record for one attempt × one quantity | unique `(producer, ingest_key)`; indexed by `reported_coordinates_fingerprint` |
 
-`workload_variant.parameters` is a canonical JSON object holding one assignment.
-`size=[10, 100, 1000]` defines three variants. An array such as a matrix shape
-can itself be one value. The benchmark resolves this before ingest. Optional
-`dataset` (name, version, checksum and generation parameters) also distinguishes
-variants. UC-02 distinguishes baseline and variant with a `role` parameter.
+`workload_variant.parameters` is a canonical JSON object holding one assignment. `size=[10, 100, 1000]` defines three variants. An array such as a matrix shape can itself be one value. The benchmark resolves this before ingest. Optional `dataset` (name, version, checksum, and generation parameters) also distinguishes variants. UC-02 distinguishes baseline and variant with a `role` parameter.
 
-Subject and benchmark share `source` and `revision` tables. Revision keys have
-no inherent order. Obtain ancestry from the repository or an auxiliary catalog
-keyed by `(source_id, revision_key)`. Keep parent hashes out of results.
-If neither graph is available, fall back to the producer’s `native_order` or
-`native_time` (e.g. migrated LNT or rustc-perf). This gives linear order only.
-Ancestor baselines require a graph. Results remain queryable without any order.
+Subject and benchmark share `source` and `revision` tables. Revision keys have no inherent order. Obtain ancestry from the repository or an auxiliary catalog keyed by `(source_id, revision_key)`. Keep parent hashes out of results. If neither graph is available, fall back to the producer's `native_order` or `native_time` (e.g. migrated LNT or rustc-perf). This gives linear order only. Ancestor baselines require a graph. Results remain queryable without any order.
 
-Key `revision` by clean VCS id. Clean and dirty runs at one commit share a row.
-Required provenance flags `subject_dirty` and `benchmark_dirty` distinguish
-`clean`, `dirty` and `unknown`. Mark dirty when tracked content, mode or
-presence differs from HEAD or a submodule changes commit or has local changes.
-Otherwise a known unchanged checkout is clean. When a flag is `dirty`, the
-runner adds the matching `dirty-subject-tree` or `dirty-benchmark-tree` quality
-warning. Flags, ids and
-warnings let consumers filter or annotate changes that asv would silently chart
-as the commit. Within-run dirty comparisons are local-only (§5.5).
+Key `revision` by clean VCS id. Clean and dirty runs at one commit share a row. Required provenance flags `subject_dirty` and `benchmark_dirty` distinguish `clean`, `dirty`, and `unknown`. Mark dirty when tracked content, mode, or presence differs from HEAD or a submodule changes commit or has local changes. Otherwise a known unchanged checkout is clean. When a flag is `dirty`, the runner adds the matching `dirty-subject-tree` or `dirty-benchmark-tree` quality warning. Flags, ids, and warnings let consumers filter or annotate changes that asv would silently chart as the commit. Within-run dirty comparisons are local-only (§5.5).
 
-**Working-tree identity.** `subject_tree` and `benchmark_tree` identify measured
-content independently of commit. For git, compute the tree id a commit of
-current tracked files would have on this machine. Update a scratch copy of the
-repository index to preserve staged `git add`, `git mv` and `git rm --cached`
-changes in the original.
+**Working-tree identity.** `subject_tree` and `benchmark_tree` identify measured content independently of commit. For git, compute the tree id a commit of current tracked files would have on this machine. Update a scratch copy of the repository index to preserve staged `git add`, `git mv`, and `git rm --cached` changes in the original.
 
 ```sh
 index=$(mktemp)
@@ -180,66 +119,26 @@ GIT_INDEX_FILE=$index sh -c 'git add -u && git write-tree'
 rm -f "$index"
 ```
 
-A clean checkout yields HEAD’s tree. A dirty checkout yields a tree for the
-uncommitted state. Equal ids identify the same tracked code across commits and
-timestamps. Committing that state later lets a comparator associate prior
-results with its revision.
+A clean checkout yields HEAD's tree. A dirty checkout yields a tree for the uncommitted state. Equal ids identify the same tracked code across commits and timestamps. Committing that state later lets a comparator associate prior results with its revision.
 
-**Tracked files only.** Include staged additions. Exclude untracked and ignored
-files from both flag and id. Otherwise scratch notes, results, builds and editor
-files would mark almost every checkout dirty. An untracked source or benchmark
-can affect measurements without affecting the id, revision or result flags. The
-runner logs one INFO entry counting untracked paths and naming the first ten.
-Use `git add` to include a file.
+**Tracked files only.** Include staged additions. Exclude untracked and ignored files from both flag and id. Otherwise scratch notes, results, builds, and editor files would mark almost every checkout dirty. An untracked source or benchmark can affect measurements without affecting the id, revision, or result flags. The runner logs one INFO entry counting untracked paths and naming the first ten. Use `git add` to include a file.
 
-An in-tree suite shares subject identity. For an external suite
-([runner schemas](runner-schema.md) §3.3), the flag applies to the single file.
-The file is `clean` only if it matches its committed version. An uncommitted
-suite file is `dirty`.
+An in-tree suite shares subject identity. For an external suite ([runner schemas](runner-schema.md) §3.3), the flag applies to the single file. The file is `clean` only if it matches its committed version. An uncommitted suite file is `dirty`.
 
 Two git limitations apply.
 
-- Submodules and nested repositories contribute only HEAD ids. Their local edits
-  remain visible in flags. Give a pinned component its own tree id when needed.
-- Line-ending conversion, mode tracking and clean filters affect hashes.
-  Cross-producer equality for identical code requires matching normalization
-  settings. This contract prescribes none.
+- Submodules and nested repositories contribute only HEAD ids. Their local edits remain visible in flags. Give a pinned component its own tree id when needed.
+- Line-ending conversion, mode tracking, and clean filters affect hashes. Cross-producer equality for identical code requires matching normalization settings. This contract prescribes none.
 
-A tree id identifies code without reconstructing it. Keep optional patches as
-`patch` artifacts. Other sources use native tree hashes or hash sorted paths and
-contents. Omit tree ids for `unknown` dirty state.
+A tree id identifies code without reconstructing it. Keep optional patches as `patch` artifacts. Other sources use native tree hashes or hash sorted paths and contents. Omit tree ids for `unknown` dirty state.
 
-**Benchmark code without a revision.** Installed suites (e.g.
-`pip install pyperformance`) and directories vendored into images may lack VCS
-revisions. When `benchmark_tree` identifies the benchmark files,
-`benchmark.revision` is optional. Set `benchmark_dirty` to `dirty` for an
-unversioned suite because its cleanliness cannot be established. This alone
-does not make the result thin. Projects may
-match on tree or omit benchmark identity. Mapping exact revision to a declared
-version is unavailable.
+**Benchmark code without a revision.** Installed suites (e.g. `pip install pyperformance`) and directories vendored into images may lack VCS revisions. When `benchmark_tree` identifies the benchmark files, `benchmark.revision` is optional. Set `benchmark_dirty` to `dirty` for an unversioned suite because its cleanliness cannot be established. This alone does not make the result thin. Projects may match on tree or omit benchmark identity. Mapping exact revision to a declared version is unavailable.
 
-**Thin local results.** Ad hoc laptop runs (UC-01, one-off stories) may omit
-`project` and `benchmark` and use hostname-only `local/v1` identity. They
-validate and support within-run comparisons. Ingest assigns `local/<hostname>`
-for vocabulary rows. Joining tracked history requires approved reprojection
-supplying missing coordinates (§6). When scripts themselves are under test (e.g.
-Narwhals overhead), name their repository in `source` and repeat it in
-`benchmark` or omit the latter.
+**Thin local results.** Ad hoc laptop runs (UC-01, one-off stories) may omit `project` and `benchmark` and use hostname-only `local/v1` identity. They validate and support within-run comparisons. Ingest assigns `local/<hostname>` for vocabulary rows. Joining tracked history requires approved reprojection supplying missing coordinates (§6). When scripts themselves are under test (e.g. Narwhals overhead), name their repository in `source` and repeat it in `benchmark` or omit the latter.
 
-`benchmark_result` immutably stores reported coordinates and fingerprint,
-`attempt_key`, outcome, observations, producer summaries, procedure, quality and
-provenance as validated JSON. Promote structures to child tables only for
-concrete query, size or integrity needs. Section 7 lists structures kept out of
-the core tables, including intervals and uncertainty components. Estimator and
-unit vocabularies remain configuration.
+`benchmark_result` immutably stores reported coordinates and fingerprint, `attempt_key`, outcome, observations, producer summaries, procedure, quality, and provenance as validated JSON. Promote structures to child tables only for concrete query, size, or integrity needs. Section 7 lists structures kept out of the core tables, including intervals and uncertainty components. Estimator and unit vocabularies remain configuration.
 
-`series` and `series_point` index estimates. For example, `[50, 10, 25]` could
-track minimum Parquet read wall time on one runner over three revisions. Each
-point (e.g. `50`) links its series and contributing result in both directions.
-The server materializes series per identity and estimator, adding one point per
-eligible result. Other projections work on demand without deleting earlier
-indexes (§4.3). Use `series_fingerprint` for stable annotations and external
-references.
+`series` and `series_point` index estimates. For example, `[50, 10, 25]` could track minimum Parquet read wall time on one runner over three revisions. Each point (e.g. `50`) links its series and contributing result in both directions. The server materializes series per identity and estimator, adding one point per eligible result. Other projections work on demand without deleting earlier indexes (§4.3). Use `series_fingerprint` for stable annotations and external references.
 
 A composite subject keeps the axis explicit and pins every non-primary component:
 
@@ -253,22 +152,13 @@ A composite subject keeps the axis explicit and pins every non-primary component
 }
 ```
 
-The checkout under test supplies the primary component. Its changing revision
-orders history outside comparison identity. Other components use fixed revisions
-as coordinates. For Narwhals overhead with `narwhals` primary and `pandas`
-pinned to `v2.2.3`, each commit adds a point to `truncate × pandas v2.2.3`.
+The checkout under test supplies the primary component. Its changing revision orders history outside comparison identity. Other components use fixed revisions as coordinates. For Narwhals overhead with `narwhals` primary and `pandas` pinned to `v2.2.3`, each commit adds a point to `truncate × pandas v2.2.3`.
 
-Pin only exercised components. A Polars release leaves the pandas series alone.
-A pandas release starts a new series by default. Policy can group patches by
-release line or ignore the pin and annotate all versions together (§4.3). Always
-retain the reported pin so later policies can separate versions without losing
-earlier series.
+Pin only exercised components. A Polars release leaves the pandas series alone. A pandas release starts a new series by default. Policy can group patches by release line or ignore the pin and annotate all versions together (§4.3). Always retain the reported pin so later policies can separate versions without losing earlier series.
 
 ### 4.2 Field placement
 
-A different system implies a coordinate. A different state of the same system
-implies a measurement (§4.4). A GPU clock lock is a coordinate. The observed
-frequency is a measurement.
+A different system implies a coordinate. A different state of the same system implies a measurement (§4.4). A GPU clock lock is a coordinate. The observed frequency is a measurement.
 
 | Destination | Put here | Examples |
 |---|---|---|
@@ -285,55 +175,21 @@ frequency is a measurement.
 
 Apply three placement tests.
 
-- **What changes?** Artifact settings belong to subject, exercise and
-  measurement settings to protocol, and surrounding system facts to
-  `environment.system`. Place each fact in one destination for adapter consistency.
-- **Intended or realized?** Put adaptive minimum duration and requested cache
-  resets in protocol, realized loop count and actual resets in procedure. Use
-  system readings when available, warning `requested-value-mismatch` on
-  disagreement. Otherwise record the request with a warning such as
-  `build-config-unverified`. Keep ordinal, group, pair and inclusion data on
-  observations.
-- **Explanation or audit?** Coordinates can explain estimate changes and support
-  grouping, display and filtering. Put timer, harness, probe and reduction
-  versions in protocol regardless of policy unless purely for audit. Provenance
-  traces individual results to runs, logs and inputs.
+- **What changes?** Artifact settings belong to subject, exercise and measurement settings to protocol, and surrounding system facts to `environment.system`. Place each fact in one destination for adapter consistency.
+- **Intended or realized?** Put adaptive minimum duration and requested cache resets in protocol, realized loop count and actual resets in procedure. Use system readings when available, warning `requested-value-mismatch` on disagreement. Otherwise record the request with a warning such as `build-config-unverified`. Keep ordinal, group, pair, and inclusion data on observations.
+- **Explanation or audit?** Coordinates can explain estimate changes and support grouping, display, and filtering. Put timer, harness, probe, and reduction versions in protocol regardless of policy unless purely for audit. Provenance traces individual results to runs, logs, and inputs.
 
-**External parameters.** When runner arguments or environment variables select
-a variant, record them in `workload.parameters` under their original names.
-Keep `OMP_NUM_THREADS`, `MKL_NUM_THREADS` and `OPENBLAS_NUM_THREADS` distinct.
-A generic `threads` value would hide whether two or three libraries were capped.
-One versus ten threads compares like size 10 versus 1000. The adapter must
-resolve conflicts with native fields such as Google Benchmark `threads:N`
-before ingest.
+**External parameters.** When runner arguments or environment variables select a variant, record them in `workload.parameters` under their original names. Keep `OMP_NUM_THREADS`, `MKL_NUM_THREADS`, and `OPENBLAS_NUM_THREADS` distinct. A generic `threads` value would hide whether two or three libraries were capped. One versus ten threads compares like size 10 versus 1000. The adapter must resolve conflicts with native fields such as Google Benchmark `threads:N` before ingest.
 
-**Measured process.** Record the actual allowlisted environment per result in
-`environment.system` under `process.environment`. Default policy matches it so
-unexpected inherited variables stay visible and split history. Explicit variant
-selectors remain parameters. Workers must receive the same environment for this
-record to hold. Apply the [allowlist](benchmark-environments.md) (§3.1) to every
-referenced artifact too, since CI credentials could otherwise reach shared
-stores.
+**Measured process.** Record the actual allowlisted environment per result in `environment.system` under `process.environment`. Default policy matches it so unexpected inherited variables stay visible and split history. Explicit variant selectors remain parameters. Workers must receive the same environment for this record to hold. Apply the [allowlist](benchmark-environments.md) (§3.1) to every referenced artifact too, since CI credentials could otherwise reach shared stores.
 
-**Subject name.** The requester supplies `subject.name`. Derive it from a URI
-only as an ad hoc fallback. A repository may host both C++ and Python subjects,
-while forks, mirrors or renames may give one subject several URIs.
+**Subject name.** The requester supplies `subject.name`. Derive it from a URI only as an ad hoc fallback. A repository may host both C++ and Python subjects, while forks, mirrors, or renames may give one subject several URIs.
 
 The top-level `source` is the authoritative axis. The subject component with role `primary` may omit its `source`; if present it must match, and a mismatch is an identity violation (§5.4). Non-primary components carry a source URI and pinned revision as fixed coordinates.
 
-**Environment setup.** Preparers obtain, build and install subjects and pins.
-The runner never builds or installs. Revisions alone cannot distinguish a wheel
-from a source build. The runner or adapter records facts known to matter.
-Put artifact settings (install method, build type, flags or BLAS backend) in
-subject configuration, system facts in `environment.system` and optional full
-inventories in dependency manifest artifacts. The schema prescribes no specific
-setup facts. It aims to distinguish environments without reconstructing them.
+**Environment setup.** Preparers obtain, build, and install subjects and pins. The runner never builds or installs. Revisions alone cannot distinguish a wheel from a source build. The runner or adapter records facts known to matter. Put artifact settings (install method, build type, flags, or BLAS backend) in subject configuration, system facts in `environment.system`, and optional full inventories in dependency manifest artifacts. The schema prescribes no specific setup facts. It aims to distinguish environments without reconstructing them.
 
-**Probes** pair quantities with instrumentation. `GPUTimeProbe` might report
-`gpu-time` via CUDA events and `OSSMemoryProbe` might report `peak-rss` via an
-OS counter. The schema defines no vocabulary for probe names. Appendix B
-recommends consistent keys for open protocol, system and procedure objects to
-avoid accidental series splits.
+**Probes** pair quantities with instrumentation. `GPUTimeProbe` might report `gpu-time` via CUDA events and `OSSMemoryProbe` might report `peak-rss` via an OS counter. The schema defines no vocabulary for probe names. Appendix B recommends consistent keys for open protocol, system, and procedure objects to avoid accidental series splits.
 
 The use cases in [`docs/use-cases/`](../use-cases/README.md) and their [template](../use-cases/UC_NN_TEMPLATE.md) reason in four coordinates. They map onto this schema as follows; note that the template's "environment" includes dependency versions, which are pinned subject components here, while `environment` in this document means the host.
 
@@ -352,34 +208,15 @@ The **reported-coordinate fingerprint** preserves the complete tuple before any 
 reported_coordinates_fingerprint = SHA-256("benchmark-reported-coordinates-v1\0" + JCS(reported_coordinates))
 ```
 
-The **identity policy** is the default projection. It uses subject revision as
-axis, so `schemas/identity-policy/0.1.0` stores only roles for other facts.
-Apply `match`, `normalize` or `ignore` to derive comparison identity.
-Normalization can unify source URIs or map benchmark revisions to declared
-versions. Warn on points where ignored facts change so views and detectors see
-them without splitting history.
+The **identity policy** is the default projection. It uses subject revision as axis, so `schemas/identity-policy/0.1.0` stores only roles for other facts. Apply `match`, `normalize`, or `ignore` to derive comparison identity. Normalization can unify source URIs or map benchmark revisions to declared versions. Warn on points where ignored facts change so views and detectors see them without splitting history.
 
-`examples/default.json` matches every coordinate except specified
-`environment.system` fields previously excluded (hostname, OS, kernel, C
-library, CPU firmware and settings, GPU driver and ids, firmware, image digest
-and cgroup limits). Unlisted or misplaced facts can split a series unnecessarily
-but cannot merge unrelated results.
+`examples/default.json` matches every coordinate except specified `environment.system` fields previously excluded (hostname, OS, kernel, C library, CPU firmware and settings, GPU driver and ids, firmware, image digest, and cgroup limits). Unlisted or misplaced facts can split a series unnecessarily but cannot merge unrelated results.
 
-Apply continuity mappings here for renames, new parameters and machine upgrades.
-A separate design specifies format, authoring and audit. Change
-`identity_schema` whenever semantics or mappings change. Operational releases
-preserving the schema leave history intact.
+Apply continuity mappings here for renames, new parameters, and machine upgrades. A separate design specifies format, authoring, and audit. Change `identity_schema` whenever semantics or mappings change. Operational releases preserving the schema leave history intact.
 
-Other projections (comparison profiles in §5.5 or kernel sweeps) reuse roles
-with a different axis. Materialize the same series structure on demand with its
-ingest watermark. Never update or rebuild that snapshot. Request a new one for
-later results or policy edits.
+Other projections (comparison profiles in §5.5 or kernel sweeps) reuse roles with a different axis. Materialize the same series structure on demand with its ingest watermark. Never update or rebuild that snapshot. Request a new one for later results or policy edits.
 
-An axis may combine factors. Order numbers by value (20 before 1000) and strings
-naturally (`6.8` before `6.10`). Non-code axes must match subject trees unless
-deliberately mixing code, as a time trend may. Each versioned projection name
-incorporates `identity_schema` and replaces it in `comparison_fingerprint` to
-separate projections.
+An axis may combine factors. Order numbers by value (20 before 1000) and strings naturally (`6.8` before `6.10`). Non-code axes must match subject trees unless deliberately mixing code, as a time trend may. Each versioned projection name incorporates `identity_schema` and replaces it in `comparison_fingerprint` to separate projections.
 
 ```text
 comparison_fingerprint = SHA-256("benchmark-comparison-v1\0" + identity_schema + "\0" + JCS(comparison_identity))
@@ -391,9 +228,7 @@ series_fingerprint     = SHA-256("benchmark-series-v6\0" + comparison_fingerprin
 
 ### 4.4 Quantity vocabulary
 
-Projects define an open vocabulary. Wall time has the same standing as CPU
-and GPU time, memory, hardware counters, throughput, energy, binary size and
-quality scores. Appendix A gives examples. Each declaration uses these fields.
+Projects define an open vocabulary. Wall time has the same standing as CPU and GPU time, memory, hardware counters, throughput, energy, binary size, and quality scores. Appendix A gives examples. Each declaration uses these fields.
 
 - **`name`**, stable within the project and immutable once used. Distinct semantics need distinct names: bytes allocated, returned-object size, and peak RSS are three quantities, never one `memory`.
 - **`unit`**, the canonical UCUM unit (rule 8). Counts are `1`; rates are unit-per-time such as `By/s`. Synthetic units are named as what they are: a simulator's weighted cycle estimate is `estimated-cycles` in `1`, never seconds.
@@ -734,17 +569,11 @@ For OTLP export, map environment to `Resource`, producer name/version to `Scope`
 
 The following do not justify core tables for current use cases:
 
-- **Measurement procedure, measuring system, and model:** covered by protocol,
-  environment system, condition measurements, procedure, and provenance.
-- **Runs/events:** `run_key` and `attempt_key` group results without a
-  transactional parent.
-- **Observation rows, intervals, uncertainty components and budgets, covariance,
-  and multidimensional data:** inline typed JSON for the common case; artifacts
-  for the large or specialist case.
-- **Unit and estimator tables:** the quantity stores its unit; project
-  configuration lists the estimators it materializes.
-- **Revision graph and alias tables:** source integrations or an optional
-  revision catalog provide topology; audited display mappings provide aliases.
+- **Measurement procedure, measuring system, and model:** covered by protocol, environment system, condition measurements, procedure, and provenance.
+- **Runs/events:** `run_key` and `attempt_key` group results without a transactional parent.
+- **Observation rows, intervals, uncertainty components and budgets, covariance, and multidimensional data:** inline typed JSON for the common case; artifacts for the large or specialist case.
+- **Unit and estimator tables:** the quantity stores its unit; project configuration lists the estimators it materializes.
+- **Revision graph and alias tables:** source integrations or an optional revision catalog provide topology; audited display mappings provide aliases.
 
 A structure becomes first-class only when it participates in comparison identity, referential integrity, or frequent indexed queries. This keeps the core at nine tables. The store also excludes alert policy, CI orchestration, source-code hashes as workload-variant identity, source-local fingerprints, large blobs, and branch/fork metadata as revision properties.
 
