@@ -27,13 +27,11 @@ def test_facts_are_recorded_in_full_and_in_summary(tmp):
     script = 'import json; print(json.dumps({"big": [1, 2], "summary": {"version": "9"}}))'
     collected = run_all([spec(script=script)], tmp)
     assert collected.warnings == [] and collected.refusals == []
-    assert collected.system["facts"]["version"] == "9"
-    assert collected.system["facts"]["sha256"] == core.sha256_hex(
-        core.canonical({"big": [1, 2], "summary": {"version": "9"}})
-    )
+    assert collected.system["facts"] == {"version": "9"}
     ((kind, media_type, path),) = collected.artifacts
     assert (kind, media_type) == ("collector-output", "application/json")
     assert json.loads(path.read_text())["big"] == [1, 2]
+    assert "facts" not in run_all([spec()], tmp).system  # no summary, no environment.system entry
 
 
 @pytest.mark.parametrize(
@@ -100,7 +98,7 @@ def test_equal_values_still_match_whatever_their_spelling(tmp):
 def test_warn_runs_on_and_marks_the_results(tmp):
     collected = run_all([spec(expect={"a": 2}, on_fail="warn")], tmp)
     assert collected.refusals == [] and collected.warnings == ["collector-mismatch"]
-    assert "facts" in collected.system  # the facts are still recorded
+    assert [kind for kind, _, _ in collected.artifacts] == ["collector-output"]  # the facts are still recorded
 
 
 def test_a_collector_that_cannot_run_cannot_verify(tmp):
@@ -213,10 +211,7 @@ def test_bench_runs_the_collector_and_records_its_facts(project):
     assert cli.main(["bench", "@x", *FAST, "--run-key", "c1", "--no-ingest"]) == cli.EXIT_OK
     document = result_of("c1")
     assert core.check(document, "measurement-result") == []
-    assert (
-        document["coordinates"]["environment"]["system"]["facts"]["s"] == 1
-        and "sha256" in document["coordinates"]["environment"]["system"]["facts"]
-    )
+    assert document["coordinates"]["environment"]["system"]["facts"] == {"s": 1}
     assert document["provenance"]["info"]["how_built"] == {"k": 1}
     assert "collector-output" in {a["kind"] for a in document["provenance"]["artifacts"]}
     assert warnings_of(document) == []

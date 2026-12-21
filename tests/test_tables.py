@@ -226,6 +226,18 @@ def test_the_projection_is_rebuilt_from_the_document(profile, named, axis):
 # Through the CLI, on the fake Google Benchmark of the session tests.
 
 
+def test_the_tables_group_by_the_roles_the_document_records():
+    """A parameter that differs between the sides, such as a data directory, pairs up once the project ignores it."""
+    docs = make()
+    for d in docs:
+        d["coordinates"]["workload"].setdefault("parameters", {})["dir"] = d["provenance"]["subject_tree"]
+    roles = {"/coordinates/workload/parameters/dir": "ignore"}
+    doc = compare.compare(docs, run_key="run", profile="revisions", baseline=BASE, identity_paths=roles)
+    units, _ = tables.summarize(doc, docs)
+    assert len(units) == len(doc["units"]) == 3
+    assert all(unit[side]["status"] == "ok" for unit in units for side in ("baseline", "contender"))
+
+
 @pytest.fixture
 def builds(repo, tmp):
     base = make_build(tmp / "build-base", repo["wt-base"], cases())

@@ -552,6 +552,7 @@ def compare_targets(
     config_path=None,
     collectors=None,
     harness_verbosity=0,
+    identity_paths=None,
 ) -> dict:
     """Alternate baseline and contender over `rounds` rounds, deliver every
     result to `store`, and return the run-mode comparison document.
@@ -661,6 +662,7 @@ def compare_targets(
         profile=profile,
         baseline=base_value,
         label=label[0] if label else None,
+        identity_paths=identity_paths,
         k=k,
         min_rounds=min_rounds,
     )
@@ -772,6 +774,7 @@ def compare_variants(
     config_path=None,
     collectors=None,
     harness_verbosity=0,
+    identity_paths=None,
 ) -> dict:
     """Alternate the two values of one workload parameter of one target over `rounds` rounds,
     deliver every result to `store`, and return the run-mode comparison document (UC-02).
@@ -885,6 +888,7 @@ def compare_variants(
         profile="variants",
         baseline=baseline,
         parameter=parameter,
+        identity_paths=identity_paths,
         k=k,
         min_rounds=min_rounds,
     )

@@ -8,6 +8,8 @@ subject's own checkout, so that revision is the subject revision, the axis,
 and matching it would split every series at every commit.
 """
 
+from .core import sha256_hex
+from .core.hashing import canonical
 from .projection import Projection, estimate, normalize_remote, reported_coordinates_fingerprint, values  # noqa: F401
 
 # Any change to POLICY_DATA other than its description needs a new
@@ -37,6 +39,31 @@ MEDIAN = {"name": "median", "method_version": "benchx/median/v1", "input_level":
 # enters series_fingerprint on its own, so adding one adds series without
 # renaming the policy or changing any existing series.
 ESTIMATORS = (MEDIAN,)
+
+
+def changed_roles(paths: dict | None) -> dict:
+    """The roles of `paths` that differ from the implementation's for the same path."""
+    return {path: role for path, role in (paths or {}).items() if POLICY_DATA["paths"].get(path) != role}
+
+
+def policy(paths: dict | None = None) -> dict:
+    """The identity policy with a project's roles (`identity_policy.paths` in
+    benchx.conf.json) over the implementation's. Its name puts a digest of the
+    roles that differ in front of the implementation's, as a profile's does,
+    so editing them gives new series and the same roles give the same name."""
+    changed = changed_roles(paths)
+    if not changed:
+        return POLICY_DATA
+    return {
+        **POLICY_DATA,
+        "identity_schema": f"project/{sha256_hex(canonical(changed))[:12]}+{POLICY_DATA['identity_schema']}",
+        "paths": {**POLICY_DATA["paths"], **changed},
+    }
+
+
+def series_projection(policy: dict = POLICY_DATA) -> Projection:
+    """The projection series follow under `policy`: its roles, along the subject revision."""
+    return POLICY if policy is POLICY_DATA else Projection(policy, ["/revision/key"])
 
 
 def comparison_identity(doc: dict, project: str, projection: Projection = POLICY) -> dict:

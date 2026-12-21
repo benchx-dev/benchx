@@ -93,7 +93,9 @@ def human(value, spread, unit) -> str:
 def _projection(doc):
     """The projection that made `doc`, from the parameters its selector recorded."""
     params = doc["selector"]["params"]
-    return profile_projection(params["profile"], params.get("label"), params.get("parameter"))
+    return profile_projection(
+        params["profile"], params.get("label"), params.get("parameter"), params.get("identity_paths")
+    )
 
 
 def _side(docs) -> dict:

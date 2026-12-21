@@ -17,14 +17,15 @@
       "description": "Role of every reported fact not named in paths.",
       "enum": ["match", "ignore"]
     },
+    "paths": { "$ref": "#/$defs/paths" }
+  },
+  "$defs": {
     "paths": {
       "description": "Roles by JSON Pointer.",
       "type": "object",
       "propertyNames": { "$ref": "#/$defs/pointer" },
       "additionalProperties": { "$ref": "#/$defs/role" }
-    }
-  },
-  "$defs": {
+    },
     "token": { "type": "string", "minLength": 1, "pattern": "^\\S+$" },
     "pointer": { "type": "string", "pattern": "^/(project|source|benchmark|coordinates)(/[^/]+)*$" },
     "role": {
