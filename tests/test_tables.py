@@ -4,7 +4,7 @@ import pytest
 
 from benchx import cli, compare, tables
 from conftest import cases, make_build
-from test_comparator import BASE, HEAD, result
+from test_comparator import BASE, HEAD, labeled, result, run
 
 MEAN = "bench_a.Mean.time_mean_axis"
 PLAIN = "bench_b.Plain.time_x"
@@ -91,6 +91,134 @@ def test_a_revisions_run_has_a_table_per_commit_and_one_of_changes():
         "| +        | 5.71±0.09μs         | 6.00±0.09μs        |    1.05 |   0.00% | regressed | bench_a.Mean.time_mean_axis(10) |",
         "| +        | 2.04±0.03ms         | 2.14±0.03ms        |    1.05 |   0.00% | regressed | bench_b.Plain.time_x            |",
     ]
+
+
+def dataset_run(*cases):
+    """Run BM_W on each (dataset, ratio) pair with a baseline of two seconds."""
+    docs = []
+    for i, (dataset, ratio) in enumerate(cases):
+        for d in run(rounds=5, base_values=(2.0,) * 5, ratio=ratio):
+            d["ingest_key"] += f":{i}"
+            if dataset is not None:
+                d["coordinates"]["workload"]["dataset"] = dataset
+            docs.append(d)
+    return docs
+
+
+def change_rows(text):
+    rows = [line for line in text.splitlines() if line.startswith("| ")]
+    return [[cell.strip() for cell in row.split("|")[1:-1]] for row in rows[1:]]
+
+
+def test_each_dataset_keeps_its_own_measurements_and_verdict():
+    docs = dataset_run(({"name": "data1"}, 1.5), ({"name": "data2"}, 0.5))
+    doc = evaluate(docs)
+    doc["units"].reverse()  # A verdict must still find its measurements when the order differs.
+    shown = tables.render(doc, docs)
+    assert change_rows(shown) == [
+        ["-", "2.00±0s", "1.00±0s", "0.50", "0.00%", "improved", "BM_W [dataset=data2]"],
+        ["+", "2.00±0s", "3.00±0s", "1.50", "0.00%", "regressed", "BM_W [dataset=data1]"],
+    ]
+    before, after, _ = shown.split("\n\n")
+    assert before.splitlines()[-2:] == ["BM_W [dataset=data1]  2.00±0s", "BM_W [dataset=data2]  2.00±0s"]
+    assert after.splitlines()[-2:] == ["BM_W [dataset=data1]  3.00±0s", "BM_W [dataset=data2]  1.00±0s"]
+
+
+@pytest.mark.parametrize(
+    "first, second, detail",
+    [
+        ({"version": "v1", "sha256": "a" * 64}, {"version": "v2", "sha256": "b" * 64}, "version=v1"),
+        ({"sha256": "a" * 64}, {"sha256": "a" * 63 + "b"}, "sha256=" + "a" * 64),
+        ({"parameters": {"seed": 1}}, {"parameters": {"seed": 2}}, 'parameters={"seed":1}'),
+    ],
+)
+def test_dataset_identity_includes_more_than_its_name(first, second, detail):
+    docs = dataset_run(({"name": "data", **first}, 1.5), ({"name": "data", **second}, 0.5))
+    shown = tables.render(evaluate(docs), docs)
+    a, b = change_rows(shown)
+    assert (a[3], b[3]) == ("1.50", "0.50")
+    assert a[-1] == f"BM_W [dataset=data, {detail}]"
+    assert a[-1] != b[-1]
+    for label in (a[-1], b[-1]):
+        assert shown.count(label) == 3  # once per side and once in the change table
+
+
+def test_dataset_values_cannot_look_like_extra_fields_or_split_table_cells():
+    docs = dataset_run(
+        ({"name": "data", "version": '1, parameters={"seed":1}'}, 1.5),
+        ({"name": "data", "version": "1", "parameters": {"seed": 1}}, 0.5),
+        ({"name": "data", "version": "1", "parameters": {"seed": 2}}, 0.75),
+        ({"name": "data", "version": "two\nlines|here"}, 1.25),
+    )
+    rows = change_rows(tables.render(evaluate(docs), docs))
+    assert len({row[-1] for row in rows}) == 4
+    assert all(len(row) == 7 for row in rows)
+
+
+@pytest.mark.parametrize("profile", ["revisions", "environments", "variants"])
+def test_parameter_grids_are_separate_for_each_dataset(profile):
+    docs = dataset_run(({"name": "data1"}, 1.5), ({"name": "data2"}, 1.0))
+    for d in docs:
+        d["coordinates"]["workload"]["parameters"] = {"size": 10}
+    options = {"baseline": BASE}
+    if profile == "environments":
+        labeled(docs)
+        options = {"baseline": "plain", "label": "build"}
+    elif profile == "variants":
+        for d in docs:
+            d["coordinates"]["workload"]["parameters"]["impl"] = "old" if d["revision"]["key"] == BASE else "new"
+            d["revision"]["key"] = d["provenance"]["subject_tree"] = BASE
+        options = {"baseline": "old", "parameter": "impl"}
+    doc = compare.compare(docs, run_key="run", profile=profile, **options)
+    shown = tables.render(doc, docs)
+    assert shown.count("BM_W [dataset=data1]  ok") == shown.count("BM_W [dataset=data2]  ok") == 2
+    assert shown.count("size") == 4
+    assert [row[-1] for row in change_rows(shown)] == ["BM_W(10) [dataset=data1]"]
+    rows = change_rows(tables.render(doc, docs, all_rows=True))
+    assert [(row[3], row[-1]) for row in rows] == [
+        ("1.50", "BM_W(10) [dataset=data1]"),
+        ("1.00", "BM_W(10) [dataset=data2]"),
+    ]
+
+
+def test_datasets_with_only_excluded_attempts_and_a_missing_side():
+    docs = dataset_run(({"name": "edited"}, 1.5), ({"name": "failed"}, 0.5), ({"name": "missing"}, 0.5))
+    results = []
+    for d in docs:
+        name = d["coordinates"]["workload"]["dataset"]["name"]
+        head = d["revision"]["key"] == HEAD
+        if name == "edited":
+            d["coordinates"]["protocol"]["asv"] = {"benchmark_version": "v2" if head else "v1"}
+        if head and name == "failed":
+            d["measurement"] = {"quantity": d["measurement"]["quantity"], "status": "error", "reason": "harness.error"}
+        if head and name == "missing":
+            continue
+        results.append(d)
+
+    doc = evaluate(results)
+    assert len(doc["units"]) == 2 and all(not unit["used"] for unit in doc["units"])
+    shown = tables.render(doc, results, all_rows=True)
+    assert "BM_W [dataset=missing]  n/a" in shown
+    edited, failed = change_rows(shown)
+    assert (edited[0], edited[2], edited[-1]) == ("x", "3.00±0s", "BM_W [dataset=edited]")
+    assert (failed[0], failed[2], failed[-1]) == ("?", "error", "BM_W [dataset=failed]")
+
+
+@pytest.mark.parametrize("names", [("data1", "data1"), ("data1", "data2")])
+def test_unambiguous_parameters_do_not_need_dataset_labels(names):
+    docs = make()
+    expected = tables.render(evaluate(docs), docs)
+    for d in docs:
+        workload = d["coordinates"]["workload"]
+        if workload["name"] == MEAN:
+            workload["dataset"] = {"name": names[0] if workload["parameters"]["size"] == 1 else names[1]}
+    assert tables.render(evaluate(docs), docs) == expected
+
+
+def test_an_attempt_without_a_dataset_keeps_its_own_row():
+    docs = dataset_run((None, 1.5), ({"name": "data"}, 0.5))
+    shown = tables.render(evaluate(docs), docs)
+    assert [(row[3], row[-1]) for row in change_rows(shown)] == [("1.50", "BM_W"), ("0.50", "BM_W [dataset=data]")]
 
 
 def test_the_noise_of_a_row_is_the_comparators():
