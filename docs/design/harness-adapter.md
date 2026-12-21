@@ -8,28 +8,26 @@
 
 ## 1. Role
 
-A harness adapter translates one native benchmark harness's output into schema results. It is the only component that knows a harness's file format, statistics, and quirks; everything downstream sees schema objects only.
+Each adapter translates one harness's output into schema results. Only the adapter interprets that harness's native formats, statistics, and quirks. Downstream components see only schema objects. Adapters have two halves ([runner](runner.md) §7).
 
-Per `runner.md` §7 an adapter has two halves:
+- **Driving** maps work-order scope and precision to a harness invocation, executes it, and captures output and exit status.
+- **Translating** combines native output and context into schema §5.2 ingest objects, one per attempt and quantity.
 
-- **Driving:** turn a work order's scoping and precision settings into the harness's own invocation, run it, and capture its native output and exit status.
-- **Translating:** turn native output plus a supplied context document into ingest objects (schema §5.2), one per attempt and quantity.
-
-The translating half stands alone. A CI job, the workbench, or an importer can apply the same mapping to a native file without a runner, which is what lets a local result and a fleet result be the same object.
+CI, workbenches, and importers can translate files independently of a runner. Local and fleet results thus share one representation.
 
 ## 2. Principles
 
-1. **Never invent.** An adapter reports what the harness reported and what the context document supplies. Anything else is absent, marked `unknown`, or a thin result (schema §4.1), never a default.
-2. **One quantity per result.** A harness row measuring wall time, CPU time, and throughput yields three results sharing an `attempt_key` (schema §3 rule 3).
-3. **Observations over aggregates.** Per-repetition rows become observations; harness aggregates become typed producer summaries alongside them, never instead of them (schema §3 rule 6).
-4. **Split the harness's metadata by meaning.** Workload-describing values go to workload-variant parameters, intended settings to protocol, realized settings to procedure, facts about the system to environment system, sampled conditions to condition measurements, bookkeeping to provenance (schema §4.2). A harness field never lands in two places.
-5. **Every outcome is a result.** A failed, timed-out, or skipped case becomes a result with that status and reason; absence always means "not attempted".
-6. **Deterministic and idempotent.** The same native output and context produce byte-identical documents, and the same `(producer, ingest_key)` on re-run.
-7. **The mapping is versioned.** `producer.mapping_version` names the exact native-to-schema rules applied; changing a rule changes the version.
+1. **Report only evidence.** Use harness output and context. Never fill gaps with defaults. Omit missing facts, mark them `unknown`, or emit a thin result (schema §4.1).
+2. **Separate quantities.** Wall time, CPU time, and throughput yield three results with one `attempt_key` (schema §3 rule 3).
+3. **Keep repetitions.** Preserve reported observations alongside any typed producer summaries (schema §3 rule 6).
+4. **Map each field once** by meaning (schema §4.2). Send workload facts to parameters, requests to protocol, realized settings to procedure, system facts to `environment.system`, samples of conditions to sibling results, and bookkeeping to provenance.
+5. **Account for every case.** Emit a result with status and reason for each failure, timeout, or skip. Absence means no attempt.
+6. **Translate deterministically.** Identical output and context reproduce the same bytes and `(producer, ingest_key)`.
+7. **Version every mapping change** in `producer.mapping_version`.
 
 ## 3. Context document
 
-The translating half cannot know where the native output came from. The runner, workbench, or importer supplies that as a **context document**, the adapter's second input. It carries exactly the schema fields a harness cannot report, and nothing the harness can:
+The runner, workbench, or importer supplies a **context document** for the translator. It contains exactly the fields the harness cannot report.
 
 | Context field | Schema destination | Who fills it |
 |---|---|---|
@@ -50,35 +48,50 @@ The translating half cannot know where the native output came from. The runner, 
 | `started_at` | `provenance.started_at` | runner; the harness's own timestamp is a fallback |
 | `parameter_rules` | governs §4.3 | project configuration, optional |
 
-The adapter merges the context document with harness-reported values field by field. When both report the same fact, the context document's value wins for identity fields and the harness's value is kept in `provenance.info` for audit. Google Benchmark's `host_name` and pyperf's `hostname` never become environment identity, because the identity schema decides what identity is. For a non-identity fact that both report, such as pyperf's `cpu_config` against the snapshot's governor and turbo state, neither wins: both are kept, each with its source, as for declared and detected facts (`benchmark-environments.md` §3.4). The harness's reading is often the better one, since it was taken inside the measured process. The merge is typed and per field, never a dictionary overlay: harness parameters live in `workload.parameters` and cannot collide with a schema field, so a benchmark parameter named `name` or `source` is just a parameter. An adapter does not autodetect machine identity itself, and it never fills a field it cannot know with a placeholder value; the field is absent, `unknown`, or the result is thin.
+Merge by typed field. Keep parameters such as `name` and `source` inside `workload.parameters` to avoid collisions.
 
-A minimal context for a local `timeit` run is a source, a revision, dirty and tree state, a hostname environment, a run key, and an attempt key. That is enough for a valid thin result.
+- When both report an identity field, use context and keep the harness value in `provenance.info` for audit, even if they agree. Never autodetect machine identity. Neither Google Benchmark `host_name` nor pyperf `hostname` establishes environment identity.
+- For other overlaps, retain both readings and sources (e.g. pyperf `cpu_config` alongside snapshot governor and turbo settings, [environments](benchmark-environments.md) §3.4). In-process readings can be more accurate.
+
+For a valid thin local `timeit` result, source, revision, dirty and tree state, a hostname environment, a run key, and an attempt key suffice.
 
 ## 4. Translating half
 
 ### 4.1 Input and output
 
-The native input is everything the harness wrote, not one file: ASV's results JSON is unreadable without its `benchmarks.json` sidecar, cargo-criterion writes a report directory beside its message stream. The adapter names every file it needs and captures the sidecars as provenance artifacts with checksums, so a translation can be repeated from artifacts alone.
+Name every required input, including sidecars such as ASV's `benchmarks.json` and cargo-criterion's report directory beside its message stream. Capture sidecars as checksummed artifacts for replay.
 
-One ingest object per attempt and quantity, each validating against `schemas/measurement-result/0.1.0/schema.json` before it leaves the adapter. Documents are written as separate files named by their `ingest_key` with `/` and `:` replaced, so a directory of adapter output is a valid file-drop delivery (schema §5.4) and sorts by key. An adapter that cannot produce a valid document for a case emits an `error` result for that case with reason `adapter.mapping-failed` and the native fragment in `provenance.info`; it never drops the case, and it never emits a document that fails validation with only a warning attached.
+Before release, validate each ingest object against `schemas/measurement-result/0.1.0/schema.json`. Name its file after its `ingest_key`, replacing `/` and `:` so files sort by key and support file-drop delivery (schema §5.4). On mapping failure, emit a valid `error` result with `adapter.mapping-failed` and the native fragment in `provenance.info`. Never drop cases or release invalid documents.
 
 ### 4.2 Quantities and units
 
-Each native measure maps to one schema quantity by name and canonical UCUM unit (schema §4.4, Appendix A). The adapter converts the harness's unit to the canonical one and records the original in `provenance.original_unit`. Distinct native semantics get distinct quantity names: Google Benchmark's `real_time` is `wall-time`, `cpu_time` is `cpu-time`, `bytes_per_second` is `throughput-bytes`. A harness measure with no schema counterpart becomes a project-declared quantity under project rules, or is retained in `provenance.info` and not emitted.
+Map each native measure to one quantity. Use separate names for distinct meanings. Convert values to canonical UCUM units (schema §4.4, Appendix A) and record the original unit in `provenance.original_unit`. See §6.1 for Google Benchmark time and throughput mappings. For unmapped measures use a project-declared quantity or retain the value only in `provenance.info`.
 
 ### 4.3 Workload variants and parameters
 
-The workload name is the harness's case name. Parameters come from structured native fields when the harness has them, such as pytest-benchmark's `params` or JMH's `params`. Encoded names such as `BM_Sort/1024/2` are split into name and parameters only under a project's `parameter_rules`; without rules the full string is the workload name and nothing is parsed (schema §6). Harness counters are split by the rules too: a counter that describes the workload, such as null fraction, becomes a parameter; one that describes the run, such as `repetition_index`, goes to procedure; the rest go to environment system. Dataset identity, when the harness or work order names one, goes to `workload.dataset`. The converse holds as well: an adapter never encodes parameters, a quantity, a package, or a unit into the workload name to tell results apart. Those are structured fields, and a name assembled from them changes whenever their serialization does. Nor does a name carry control flags: a recognized suffix such as Bencher's `-bencher-ignore` is stripped into `provenance.labels`, never left in identity. Native parameter values are kept as the harness serialized them, ASV's `repr()` strings included, never evaluated or re-serialized, and the order of parameter combinations is taken from the result file rather than the current suite, because the two can disagree.
+Use native case names and structured parameters (e.g. pytest-benchmark and JMH `params`). Preserve native serialization, including ASV `repr()` strings. Never evaluate or reserialize them. Use combination order from the file because the current suite may differ.
+
+- Split encoded names like `BM_Sort/1024/2` only under project `parameter_rules`. Otherwise keep the full name (schema §6).
+- Apply the same rules to counters. Workload facts such as null fraction become parameters, run details such as `repetition_index` enter procedure, and remaining counters enter environment system.
+- Put datasets named by harness or order in `workload.dataset`. Keep parameters, quantities, packages, and units out of names to avoid serialization-dependent identities. Move recognized control suffixes such as `-bencher-ignore` to `provenance.labels`.
 
 ### 4.4 Observations and summaries
 
-Per-repetition rows become the observation batch, one value per repetition in the canonical unit after the harness's own normalization, which the adapter records under `procedure` (inner iterations, warmups performed) and `protocol` (calibration mode). When the harness reports per-repetition metadata, observations are structured objects carrying `ordinal` and any group or pair key. Harness aggregates map to typed summaries with `source: "producer"`: a mean or median to an `estimate` with the harness's estimator declared by name and method version, standard deviation or MAD to `statistic`, a reported confidence interval to `confidence_interval` with its level, opaque bounds such as `stat`/`sys` to `source_bounds`. A harness's single headline number is an estimate whose estimator the adapter must know and declare: pytest-benchmark's `ops` is the reciprocal of the mean, JMH's `score` depends on `mode`, cargo's `bench:` value is a median with half the min-to-max spread as its deviation. When the adapter cannot establish what the number is, the estimator is `source-defined` with the harness's own label, never a guessed `mean`. Dispersion is typed the same way: an absolute deviation is a `statistic` in the quantity's unit, a relative one such as `±1.12%` is a `statistic` named as relative and dimensionless, and a bound whose meaning is unknown is `source_bounds` with the harness's label. A dispersion figure is never stored as a string. An adapter never computes a statistic the harness did not report; the server derives what policy needs. Observations are always finite: a repetition that produced no value is not a `null` placeholder in the batch but a smaller batch with `procedure.completed_repetitions` below `attempted_repetitions` and status `partial`. Inner iterations per observation and the repetition count are two different numbers and are never conflated into one `iterations` field. When the iteration count varies per observation, as in cargo-criterion's `[d, 2d, …, Nd]` samples and BenchmarkDotNet's per-measurement `Operations`, each structured observation carries its own count and `procedure.inner_iterations` is omitted; the per-iteration value is the total divided by that count.
+**Repetitions.** Keep one finite observation per repetition after harness normalization and conversion to canonical units. Preserve metadata as structured observations with `ordinal` and any group or pair key. Never insert `null` for missing values. If only some repetitions yield values, keep the smaller batch, set `partial`, and record `procedure.completed_repetitions` below `attempted_repetitions`.
 
-Calibration and warmup are split by the same rule as every other setting. What was requested goes to `protocol.calibration` and `protocol.warmup` (schema Appendix B): the mode, and for adaptive calibration the target sample duration, such as pyperf's `--min-time` or Google Benchmark's `min_time`. The target is protocol, so a result calibrated to 100 ms per sample and one calibrated to 1 s are in different series even when they settle on similar iteration counts. What the harness then did goes to `procedure`: the inner iteration count it chose, the calibration passes it ran, and the warmups it performed. Warmup and calibration values are not observations; they are dropped and only their count is kept, unless a project declares a quantity for them. The inner iteration count is recorded whenever the output states it, because a per-iteration value averaged over 10 iterations and one averaged over 1,000 carry different loop overhead. When the output does not state it, it is absent, never assumed to be 1.
+**Iterations.** Record reported inner counts separately from repetition counts. Loop overhead differs between 10 and 1,000 iterations. Omit unknown counts instead of assuming one. For varying counts (cargo-criterion `[d, 2d, …, Nd]`, BenchmarkDotNet `Operations`), divide each total by its count, store the count on that observation, and omit `procedure.inner_iterations`.
 
-Some harnesses emit a post-processed batch beside the raw one. BenchmarkDotNet's `Result` rows are its `Workload/Actual` rows minus the median overhead with outliers removed. The adapter takes the raw rows as the batch and never subtracts overhead or drops outliers itself; a harness's processed batch is kept only when the processing is declared under `protocol`, and the overhead rows become a sibling `overhead-time` result or provenance. Rows whose unit is a percentage or ratio, such as Google Benchmark's `cv` and `RMS` aggregates, are dimensionless `statistic`s and are never converted with the time unit. A harness that rounds its stored aggregates, ASV to five significant digits, has that precision recorded in the summary's `method` so a later recomputation from observations can tell rounding from disagreement. A value the harness derives from a synthetic quantity by a constant, CodSpeed's simulated cycles divided by an assumed frequency and presented as time or speed, is stored as the underlying quantity with the constant in `provenance.info`, never as `wall-time` or a rate.
+**Calibration and warmup.** Put requested modes and adaptive target durations (pyperf `--min-time`, Google Benchmark `min_time`) in `protocol.calibration` and `protocol.warmup` (schema Appendix B). Targets of 100 ms and 1 s split series even at similar realized counts. Record actual inner iterations, calibration passes, and warmup counts in `procedure`. Discard warmup and calibration values unless the project declares a quantity for them.
 
-A status-valued native metric, LNT's `execution_status` or `compile_status`, is not a quantity. It sets the status and reason of its sibling results for that test. A string-valued native metric such as a binary hash is provenance.
+**Summaries.** Use `source: "producer"` for harness aggregates. Leave additional statistics to the server.
+
+- Declare headline `estimate` values (including means and medians) by estimator name and method version. pytest-benchmark `ops` is reciprocal mean, JMH `score` depends on `mode`, and cargo `bench:` is median with half-range deviation. Use `source-defined` with the original label when uncertain.
+- Encode standard deviation, MAD, and other absolute deviations as numeric `statistic` values in quantity units. Record relative deviations (`±1.12%`), percentages, and ratios (Google Benchmark `cv` and `RMS`) as dimensionless `statistic` values without time conversion. Label relative deviations explicitly. Never encode dispersion as a string.
+- Store reported confidence intervals with their level in `confidence_interval`. Use labeled `source_bounds` for opaque bounds such as `stat`/`sys`. Record rounding precision in `method` (ASV uses five significant digits) to explain recomputation differences.
+
+**Processing.** Use raw rows as the observation batch when available. Never subtract overhead or remove outliers in translation. Keep processed batches only when `protocol` declares the processing. For `Result`, BenchmarkDotNet subtracts median overhead from `Workload/Actual` and removes outliers. Keep overhead as a sibling `overhead-time` result or provenance.
+
+Keep synthetic measurements in the underlying quantity, with conversion constants in `provenance.info`. For example, CodSpeed cycles divided by an assumed frequency cannot represent wall time or rate. Status metrics such as LNT `execution_status` and `compile_status` set sibling status and reason without creating quantities. String metrics such as binary hashes are provenance.
 
 ### 4.5 Statuses
 
@@ -92,17 +105,17 @@ A status-valued native metric, LNT's `execution_status` or `compile_status`, is 
 | case in the work order, absent from output | `error` | `harness.no-output`, emitted by the driving half |
 | harness marks the case as not applicable, such as ASV's `NaN` for an invalid parameter combination | `skipped` | harness reason or `harness.not-applicable` |
 
-A case is never dropped by a `continue` in the mapping code. Every native row and every ordered case ends as exactly one result per quantity. When a source records failure only at a coarser grain than the variant, as rustc-perf's error table does per benchmark, the adapter emits one `error` result at that grain, with the workload name and no parameters, and never fans it out to guessed variants. A harness's sentinel revision values, pytest-benchmark's `"unversioned"` and `"unknown"`, never become a revision key; the context document's revision is authoritative and a missing one makes the result thin.
+Account for every native row and ordered case once per quantity. Preserve coarse failures at source granularity. For a benchmark-level rustc-perf failure, emit one `error` with the workload name and no parameters. Never infer failed variants. Ignore sentinel revisions such as pytest-benchmark `"unversioned"` and `"unknown"`. Use the context revision or mark the result thin.
 
 ### 4.6 Keys
 
-- `producer.name` is a stable namespaced adapter identity, such as `benchx/gbench-adapter`; `producer.version` is its software version; `mapping_version` its rule set.
-- `ingest_key` is `<run_key>:<workload>/<parameters>:<quantity>` plus the attempt discriminator when a run holds several attempts of one variant. It is unique per producer and stable across re-runs of the translation. Each component is percent-escaped so that a `/` or `:` inside a workload name, common in Nyrkiö-style path names and pytest node ids, cannot collide with the separators.
-- `attempt_key` is taken from the context document. When the driving half runs the harness it mints one per invocation; when translating a native file that already carries an attempt identifier with known semantics, it preserves that; otherwise it mints a distinct key per case rather than guessing that results were measured together (schema §6).
-- `run_key`, `labels`, and `round` pass through untouched, and are identical on every result the adapter emits for one native output.
-- Each catalog entry states what its `attempt_key` groups. It is always one execution of one workload variant; grouping across variants, such as "all parameter values of one benchmark" or "one suite file", is `batch_key`, which is provenance and never used for pairing.
-- Replication inside one execution never creates attempts. pyperf's worker processes, JMH's forks, and BenchmarkDotNet's launches are the harness's own way of averaging out per-process effects such as address-space layout and hash seeds, and each becomes a `group` on the structured observations of one attempt. Splitting them into attempts would present one sample as a complete result, and would invite pairing process 3 of one revision with process 3 of another, when process numbers only record start order. The requested process count goes to `protocol`, the completed count to `procedure`, and fewer completed than requested is `partial`. Treating processes as attempts would be a mapping-version change applied to every result, never a per-run choice.
-- `started_at` is the measurement start reported by the harness or the context document, never the time the adapter constructed the document. When neither reports one and the source carries only an ordering timestamp, Codespeed's revision date for instance, that value is used and `provenance.info.started_at_source` names the fallback.
+- `producer.name` is the adapter's stable namespaced identity (e.g. `benchx/gbench-adapter`), `producer.version` its software, and `mapping_version` its rules.
+- `ingest_key` uses `<run_key>:<workload>/<parameters>:<quantity>` plus a discriminator for repeated attempts. Keep it unique per producer and stable on replay. Percent-escape each component to protect `/` and `:` in names such as Nyrkiö paths and pytest node ids.
+- Take `attempt_key` from context. Drivers mint one per invocation. For native files, preserve an existing attempt identifier if its semantics are known. Otherwise mint a separate key per case (schema §6).
+- Copy `run_key`, `labels`, and `round` unchanged across one native output.
+- Catalog entries must define grouping. One attempt covers one execution of one variant. Wider groups (all parameters or a suite file) use `batch_key` for provenance only, never pairing.
+- Treat pyperf workers, JMH forks, and BenchmarkDotNet launches as observation `group` values within one attempt. They average process effects such as address layout and hash seeds. Splitting would promote single samples and invite false pairing by start order. Put requested process count in `protocol`, completed count in `procedure`, and mark shortfalls `partial`. Changing this requires a new mapping version for all results. Individual runs cannot opt in.
+- Use measurement start from harness or context for `started_at`. If only ordering time exists (e.g. Codespeed revision date), use it and name the fallback in `provenance.info.started_at_source`. Never use translation time.
 
 ### 4.7 Compound outputs
 
@@ -110,41 +123,39 @@ A harness that reports a derived quantity per repetition, such as cupyx returnin
 
 ## 5. Driving half
 
-The driving half is a thin shell around one harness binary or entry point:
+For each harness binary or entry point, follow these steps.
 
-1. **Scope.** Translate the work order's case filters into the harness's filter syntax, such as `--benchmark_filter=<regex>` or pytest `-k`.
-2. **Precision.** Translate requested repetitions, minimum time, and warmup into harness flags, and record the requested values under `protocol`. What the harness actually did is read back from its output into `procedure`. Every setting the output does not echo is recorded here or nowhere: Google Benchmark's timing mode, warmup time, and random interleaving; pytest-benchmark's pedantic versus calibrated mode and warmup rounds; cargo-criterion's confidence level and resample count; JMH's warmup and measurement plan. The driving half also asks for the fullest output the harness offers, such as BenchmarkDotNet's full rather than brief export, since a brief export has no observations.
-3. **Environment.** Apply nothing. The environment is prepared by the user before benchx starts, thread caps, pinning, and device selection included (`benchmark-environments.md` §2); the driving half passes the process environment through unchanged, and records the harness's view of it.
-4. **Run.** Invoke the harness with machine-readable output enabled, a per-attempt `attempt_key`, and a time limit. Capture stdout, stderr, exit status, and the native output file into provenance artifacts. A non-zero exit does not abort translation: whatever native output exists is translated, and the exit status becomes the reason on the results that lack output.
-5. **Account.** Compare cases in the work order with cases in the output and emit `error` results with `harness.no-output` for the difference, so a truncated run never looks like a shorter suite.
-
-The driving half never edits native output. Translation runs on the captured file so that the same file can be re-translated later under a newer mapping version.
+1. **Scope.** Map case filters to native syntax (`--benchmark_filter=<regex>` or pytest `-k`).
+2. **Precision.** Set repetition, minimum time, and warmup flags. Record requests in `protocol` and actuals from output in `procedure`. Capture settings missing from output, including Google Benchmark timing mode, warmup, and random interleaving, pytest-benchmark mode (pedantic or calibrated) and warmup rounds, cargo-criterion confidence level and resamples, and JMH warmup and measurement plans (§§6.1–6.6). Request the fullest export. BenchmarkDotNet's brief form lacks observations.
+3. **Environment.** Users prepare the environment, including thread caps, pinning, and device selection, before benchx starts (environment guide §2). Pass it through unchanged and record the harness's view.
+4. **Run.** Request machine-readable output, assign an `attempt_key` per attempt, and set a time limit. Capture stdout, stderr, exit status, and native file as artifacts. Translate unchanged output even after nonzero exit so completed results survive and newer mappings can replay it. Use exit status as the reason for missing output.
+5. **Account.** Emit `error` with `harness.no-output` for each ordered case missing from output. This exposes truncated runs.
 
 ### 5.1 Context collectors and the setup file
 
-`benchmark-environments.md` §3 defines three sources of environment facts: a zero-configuration snapshot, facts the user declares, and read-only plugins. This section is the driving half's side of the last two. It only runs things and captures output; where a fact lands is decided by that document's §3.4, not here.
+The driver captures declarations and read-only plugin output alongside the default snapshot in the context document. Environment guide §3.4 governs placement.
 
-**Context collectors.** A collector is a plugin in that document's sense (§3.3), for facts that neither the harness, the snapshot, nor a declaration supplies: the options a library was compiled with, the BLAS and threading backends actually loaded, whether the CPU throttled during the run. Dependency versions are not among them; the snapshot already records the package inventory as a manifest. A collected fact never overrides one from another source.
+**Collectors** supply otherwise unavailable facts such as compilation options, loaded BLAS and threading backends, or throttling. They never override another source. The snapshot already supplies dependency versions in a manifest.
 
-A collector is a named command registered for one of two points, `before` or `after` the harness invocation of step 4. The driving half runs it in the harness's working directory and environment, with the harness's privileges and no more, outside any timed region and under a time limit. The command changes nothing and prints one JSON object of facts to stdout:
+Run each named command `before` or `after` step 4, outside timed regions, with a timeout, the harness directory and environment, and no additional privileges. The command must change nothing and print one JSON object to stdout.
 
 ```json
 {"blas": "openblas-0.3.27", "simd_baseline": ["SSE", "SSE2", "SSE3"]}
 ```
 
-The driving half captures that output as a provenance artifact and adds the facts to the context document's `environment.system` under the collector's name, here `environment.system.numpy-build.blas`, with the collector's name as their source. Translation therefore stays repeatable from artifacts, and a collector cannot collide with the snapshot or with another collector. Facts are copied to every result of the invocation they were collected around. A collector may also be held to declared facts (`verify`, `expect`) and refuse the order when they differ; the implementation does this beyond the design's "nothing checks one against the other" (`prototype-design.md` §3). A collector that fails, times out, or prints anything else contributes no facts, and those results carry the warning `collector-failed`; nothing is substituted and the run continues.
+The driver saves output as a replayable artifact and writes facts to the context document's `environment.system` under the collector's name. Copy them to every result of that invocation (e.g. `environment.system.numpy-build.blas`). The namespace identifies the source and avoids collisions. On failure, timeout, or invalid output, add no facts, mark every result of that invocation with `collector-failed`, and continue. The implementation also supports `verify` and `expect` checks that can refuse conflicting declarations ([prototype design](prototype-design.md) §3).
 
-**Setup file.** The setup file is a channel for declared facts (`benchmark-environments.md` §3.2), next to the work order and project configuration, for the case where the party that prepares an environment is not the party that runs benchmarks in it. That party writes what it knows into `.benchx/setup.json` at the root of the benchmark suite, as one JSON object of facts in the same shape:
+**Setup file.** When different people prepare and run benchmarks, the preparer can supplement order and project declarations with a JSON object in `.benchx/setup.json` at the suite root (environment guide §3.2).
 
 ```json
 {"install": "source-build", "cflags": "-O3 -march=x86-64-v3", "blas": "openblas-0.3.27", "image": "sha256:4f1c..."}
 ```
 
-The driving half reads the file before each harness invocation and captures it as an artifact; an unreadable file is handled like a failed collector, and an absent file is not an error. Because its facts are declared, they are intended values: a key that the project's placement rules map to a declared fact lands where `benchmark-environments.md` §3.4 puts it, `cflags` and `blas` in `coordinates.subject.configuration` for instance, with source `declared`. A key with no placement rule stays under `environment.system.setup`, which the default identity policy matches. A declared and a detected value for the same fact are both kept; nothing checks one against the other.
+Before each invocation capture the setup file as an artifact. Absence is fine. Treat unreadable files like failed collectors. Use project placement rules for intended values (e.g. `cflags` and `blas` in `coordinates.subject.configuration`), with source `declared`. Unmapped keys stay in `environment.system.setup`. Keep declarations and readings without checking them against each other.
 
-The file describes one prepared environment, so it is written by the setup step and never committed, and the suite lists `.benchx/` in its `.gitignore`. The file is untracked, so it is not part of the tree id (schema §4.1); listing it keeps it out of the untracked paths the runner names in its log, and out of a `git add -A`. When one checkout serves several environments, as in an `environments` run (schema §5.5), each environment sets `BENCHX_SETUP_FILE` to its own file.
+Generate the file during setup and never commit it. Add `.benchx/` to `.gitignore` to exclude it from untracked-path logs and `git add -A`. Untracked files stay outside tree identity (schema §4.1). When environments share a checkout, set `BENCHX_SETUP_FILE` to each environment's own file, as in an `environments` run (schema §5.5).
 
-A fact that setup can declare belongs in the setup file; a collector is for what nobody can declare. Collected facts split history under the default identity policy, as any fact it does not name does; a BLAS backend reported by `numpy.show_config()`, for instance, starts a new series when it changes. A project that finds one too noisy ignores it in its identity policy (schema §4.3). Values from both channels should therefore be the same whenever the environment is the same: no timestamps, absolute paths, or process ids, and lists sorted where order carries no meaning.
+Declare what setup knows and collect the rest. Default policy matches `environment.system.setup` and unlisted collector facts, so changing the BLAS backend reported by `numpy.show_config()` splits history. Projects can ignore noisy facts (schema §4.3). Keep both channels stable by omitting timestamps, absolute paths, and process ids and sorting unordered lists.
 
 Recommended collectors, for what the snapshot does not read:
 
@@ -228,9 +239,13 @@ pyperf's JSON (`-o`) holds `benchmarks[]`, each with `metadata` and `runs[]`; me
 | `date` of the first run, the benchmark, or the file, most specific first | `started_at` fallback |
 | `tags` | `provenance.labels` |
 
-pyperf has no parameters of its own, so the implementation's adapter reads asv's convention from the benchmark function: the attributes `params` (one list of values per parameter, or a flat list) and `param_names`. A combination is a case named `function-INDEX`, the driving half calls the function with it as positional arguments, and the values go to `workload.parameters` as `repr()` strings with default addresses removed, as for ASV (§4.3, §6.7). A filter is searched in `function(p0, p1)` for such a function, once per combination, so the bare name selects all of them. `setup`, `teardown` and `skip_params` are ASV's and are not read. A function also has a version, as in ASV: its `version` attribute, else a SHA-256 of its source as asv_runner computes it for a plain function (comments and docstrings count; helpers it calls and `params` do not). It is found when the module is listed and recorded in `protocol.pyperf.benchmark_version` (ASV's adapter records the same hash in `protocol.asv.benchmark_version`), so that protocol, which the sides of a comparison must agree on, tells an edited benchmark from the one it was. A function whose source cannot be read has no version. The mapping version is unchanged by this addition (a decision, not the rule of principle 7): results made before simply lack the key.
+**Parameters.** pyperf lacks native parameters. The adapter reads ASV-style `params` (flat or one list per parameter) and `param_names` from functions. Name each case `function-INDEX` and pass its values as positional arguments. Store `repr()` strings without default addresses in `workload.parameters` (§§4.3, 6.7). Search `function(p0, p1)` per combination so a bare name selects all. Ignore ASV `setup`, `teardown`, and `skip_params`.
 
-Attempt key: one per benchmark per invocation. The workers are pyperf's own replication and become observation groups, never attempts (§4.6); fewer runs with values than requested processes is `partial`. The file stores no summaries: pyperf's mean and standard deviation, and the median of `pyperf stats`, are computed when displayed, so the result carries observations only and the server derives estimates. If the driving half runs `pyperf check`, its output is an artifact and a reported instability is the warning `producer-unstable`, never a status. A failing benchmark can end the invocation without an output file, so the account step of §5 is what turns it into `error` results, with stderr as the artifact. With `--append`, the driving half translates only the benchmarks and runs its own invocation added, so older runs in the file are not claimed by this attempt.
+**Version.** At listing, use the function's `version` attribute or asv_runner's plain-function SHA-256 of source, including comments and docstrings but excluding helpers and `params`. Unreadable source has no version. Record the version in `protocol.pyperf.benchmark_version`. ASV records the same hash in `protocol.asv.benchmark_version`. Comparing protocol fields detects edits. This addition deliberately retained the mapping version despite principle 7. Earlier results lack the key.
+
+**Attempts.** Group workers under one attempt per benchmark per invocation (§4.6). Fewer value-bearing runs than requested processes means `partial`. Keep only observations because pyperf computes mean, standard deviation, and `pyperf stats` median for display. The server derives estimates.
+
+If the driver runs `pyperf check`, keep its output as an artifact. Report instability as a `producer-unstable` warning without changing status. If a failure leaves no output, emit `error` with stderr as an artifact (§5). With `--append` translate only benchmarks and runs added by this invocation.
 
 ### 6.9 timeit and ad hoc scripts
 
@@ -252,11 +267,9 @@ Every adapter ships:
 
 ## 8. Prior art
 
-Two existing adapter layers were read closely. Their choices are the reason for several rules above.
-
 ### 8.1 Conbench's `benchadapt`
 
-Conbench ships the closest existing design: a `BenchmarkAdapter` base class that runs a command, transforms native output into `BenchmarkResult` records, and posts them, with Google Benchmark, Archery, ASV, and Folly implementations. Several of its choices are the reason for rules above.
+Conbench's `BenchmarkAdapter` runs, transforms, and posts `BenchmarkResult` records for Google Benchmark, Archery, ASV, and Folly. It is the closest precedent.
 
 | Conbench behaviour | Consequence | Rule here |
 |---|---|---|
@@ -297,7 +310,7 @@ Two of its choices are worth keeping. The custom JSON shape is a genuinely low o
 
 ### 8.3 Other systems and harnesses
 
-The remaining systems in the schema doc's review list were read for adapter lessons. Those not already stated above:
+Further lessons from the schema review follow.
 
 | System | Behaviour | Rule here |
 |---|---|---|
@@ -319,10 +332,9 @@ The remaining systems in the schema doc's review list were read for adapter less
 
 ## 9. Boundaries
 
-- **Not the runner:** does not build, prepare environments, or choose what runs.
-- **Not the store:** computes no fingerprints, no series, no continuity; the ingest object it emits carries reported coordinates only.
-- **Not the comparator:** emits no verdicts and derives no compounds.
-- **Not an importer:** importers reuse the translating half on historical exports, adding the migration contract's thin-identity bookkeeping (schema §6); the adapter itself handles one harness's live output.
+- Users and orchestrators prepare targets and environments and choose work.
+- Adapters emit reported coordinates. The store owns fingerprints, series, and continuity. The comparator issues verdicts. Adapters derive no compounds.
+- Importers reuse live translation for historical exports and add thin-identity bookkeeping under schema §6.
 
 ## 10. Open questions
 
