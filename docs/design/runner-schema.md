@@ -1,6 +1,6 @@
 # Runner Schemas: Work Order, Environment Policy, Run Context
 
-**Status:** Draft for review. Following [benchmark environments](benchmark-environments.md) §§2.2–2.3 and 8, the runner accepts prebuilt targets, controls only its child process, and refuses unmet requirements. The revision-building target, build cache, and machine-state enforcement have been removed.
+**Status:** Following [benchmark environments](benchmark-environments.md) §§2.2–2.3 and 8, the runner accepts prebuilt targets, controls only its child process, and refuses unmet requirements.
 
 **Companion to:** `runner.md` (PR #24), `benchmark-result-schema.md`, `benchmark-environments.md`
 
