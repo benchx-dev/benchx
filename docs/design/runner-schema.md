@@ -1,30 +1,28 @@
 # Runner Schemas: Work Order, Environment Policy, Run Context
 
-**Status:** Draft for review. Aligned with `benchmark-environments.md` (§2.2, §2.3, §8): the runner receives a prebuilt target and never builds, it enforces only on the process it launches, and it verifies what the work order requests, refusing the run when it cannot be delivered. This document previously carried a target kind that checked out and built a revision, a build cache, and enforcement of machine state; those are removed.
+**Status:** Following [benchmark environments](benchmark-environments.md) §§2.2–2.3 and 8, the runner accepts prebuilt targets, controls only its child process, and refuses unmet requirements.
 
 **Companion to:** `runner.md` (PR #24), `benchmark-result-schema.md`, `benchmark-environments.md`
 
 ## 1. Purpose and scope
 
-This document proposes three versioned schemas for the runner described in `runner.md`: the **work order** (the runner's input), the **environment policy** (referenced by the work order), and the **run context** (the conventions the runner uses when filling each result). Together with the existing measurement-result schema (`schemas/measurement-result/0.1.0`), they make up the runner's whole contract.
+The [runner](runner.md) contract combines three proposed versioned schemas with `schemas/measurement-result/0.1.0`. The **work order** supplies input, the **environment policy** specifies rules, and the **run context** maps facts into results.
 
-- **In scope:** everything a single runner invocation on one compute node reads or writes.
-- **Out of scope:** scheduler state, store ingestion APIs, comparison verdicts, and harness-native output formats (adapters own those).
-- **Non-goal for 0.1.0:** benchmarks that span several nodes. A work order targets exactly one node; many independent work orders across a fleet are fine. See §8.
+Version 0.1.0 covers one invocation on one node. Fleets can issue independent orders. Multi-node benchmarks (§9), scheduler state, store APIs, verdicts, and native harness formats (owned by adapters) are outside scope.
 
 ## 2. Principles
 
-Each schema rule below traces to a principle in `runner.md` or a rule in `benchmark-result-schema.md`.
+These rules follow the runner and [result schema](benchmark-result-schema.md).
 
-1. **Work orders are documents, not calls.** A work order is plain JSON with a `schema_version`, a `work_order_id`, and a content hash. It can be written by hand, emitted by a scheduler or CI job, stored, and replayed. The runner reads nothing else.
-2. **Self-contained means resolved.** Everything that changes the run is in the order or in a policy it references by name *and* version. Ambiguous references such as "latest" or a bare branch name are allowed only in a draft and resolved to fixed values before execution; the resolved order is what gets hashed and cited.
-3. **No new result fields.** The runner adds nothing to the measurement-result schema. What it captures goes into slots that already exist: `coordinates.environment`, `coordinates.subject.configuration`, `procedure`, and `provenance`, plus sibling results for condition measurements.
-4. **The work order is the run manifest.** `benchmark-result-schema.md` §5.1 leaves "lost vs. never planned" to the runner design. Here the resolved order lists every case the run plans, so a missing result can be told apart from one that was never requested.
-5. **Every observation says whether it was available.** A fact the runner tried to read but could not is recorded as `null`, and a condition it could not measure as a `skipped` measurement with reason `probe-unavailable`; neither is dropped. "No temperature on this VM" and "forgot to record temperature" look different.
+1. **Replayable JSON.** The runner reads a single order with `schema_version`, `work_order_id`, and a content hash. People, schedulers, and CI can author and store orders.
+2. **Resolve before execution.** Specify everything that changes the run in the order or a policy it references by name and version. Resolve ambiguous draft references such as “latest” or a branch name before execution (§3.2). Hash and cite the resolved order.
+3. **Reuse result fields.** Populate `coordinates.environment`, `coordinates.subject.configuration`, `procedure`, and `provenance`. Emit sibling results for conditions.
+4. **Use the order as manifest.** List every planned case to distinguish lost results from unrequested work (result schema §5.1).
+5. **Record availability.** Represent unreadable facts as `null` and unavailable probes as `skipped` with reason `probe-unavailable`. Omission means no attempt.
 
 ## 3. Work order
 
-A work order (`benchx/work-order/0.1.0`) has four required groups matching `runner.md` §3: **what**, **at what**, **how**, **for whom**. Every field says where it ends up in the result, so nothing the order asks for disappears without a trace.
+Each `benchx/work-order/0.1.0` order requires all four groups from runner §3. The table maps each input to its destination in the result.
 
 | Field | Type | Req. | Group | Meaning | Lands in result as |
 |---|---|---|---|---|---|
@@ -60,9 +58,9 @@ A work order (`benchx/work-order/0.1.0`) has four required groups matching `runn
 | `build` | `path`, `source.uri`; optional `source_dir` | Build config and staleness vs. the tree at `source_dir`, when it differs from what the build itself records (`runner.md` open question 2) |
 | `artifact` | `uri`, `sha256`, `source.uri`, `revision` | Checksum matches; `revision` is the artifact's declared source, taken on trust and flagged in `quality.warnings` |
 
-All target kinds name something that already exists; none causes a checkout, configure, or build. `source.uri` names the canonical repository; `source_dir`, when given, is the local checkout path the runner inspects for revision/dirty/tree facts. Absent, the runner falls back to whatever the target itself records (e.g. a build directory's own `CMAKE_HOME_DIRECTORY`).
+Targets already exist. The runner never checks out, configures, or builds them. `source.uri` identifies the canonical repository. For revision, dirty state, and tree id, inspect `source_dir` if supplied, otherwise use the target's own information (e.g. `CMAKE_HOME_DIRECTORY`).
 
-Every target kind also takes four optional fields of user-owned provenance text, copied unchanged from the target description a target provider returned (`system-decomposition.md` §3.4, `schemas/target-description/0.1.0`):
+All kinds accept four optional declarations copied from the provider's `schemas/target-description/0.1.0` ([system decomposition](system-decomposition.md) §3.4).
 
 | Field | Meaning | Lands in result as |
 |---|---|---|
@@ -71,30 +69,32 @@ Every target kind also takes four optional fields of user-owned provenance text,
 | `shell` | the shell `activation` is written for, such as `bash` | `provenance.info.shell` |
 | `provider` | `{name, version}` of the target provider that produced the description | `provenance.info.target_provider` |
 
-All four are declared facts (`benchmark-environments.md` §3.2): the runner records them as given, never executes them, and never checks them against anything. The user activates the environment before invoking benchx, and the runner records the environment it inherited (§5.3 `env`) beside the declaration, so a reader sees both and the runner picks no winner. Absent, null, empty, and whitespace-only all mean not declared, and the runner omits the key. None of the four enters identity, so rewording a recipe never splits a series. They are copied verbatim into results, which may reach a shared store, so they must not hold secrets.
+The runner copies declarations verbatim without executing, verifying, or including them in identity. Omit absent, null, empty, or whitespace-only values. Keep secrets out of these fields because results may reach a shared store. Users activate before invoking benchx. The runner records the inherited environment (§5.3) alongside the declaration without preferring either (environment guide §3.2).
 
 ### 3.2 Draft and resolved orders
 
-A person or tool may write a **draft**: a branch name instead of a commit, `include` globs instead of cases, a policy without a version. Before execution it becomes a **resolved** order, with full commit ids, a pinned policy version, and an expanded `plan`. Results cite the resolved order's hash, never the draft's.
+A **draft** can name branches, `include` globs, and unversioned policies. A **resolved** order pins full commit ids and policy versions and expands `plan`. Resolve as early as possible without changing fixed fields. Results cite the resolved order's hash (§7). Pass fully resolved orders through unchanged.
 
-Resolution happens as early as possible, and the runner fills in only what is left:
+- **Requester.** The scheduler, CI job, or workbench fixes shared facts once per `run_key`, including commit ids, policy versions, precision defaults, and cases known without executing the target.
+- **Runner.** Resolve local HEAD, dirty state, tree id, cases discoverable only by listing the prebuilt target, and enforced values. For each `plan` entry the runner expands, record the suite's `filter` or `include` pattern in `from` to distinguish it from a hand-authored entry. Save the resolved order as a provenance artifact before execution.
+- **Refusal.** Reject unresolved shared fields, including branches and unversioned policies. Never infer them from a local clone (runner principle 1).
 
-- **Resolution only fills gaps.** It never changes a field that is already fixed, so a fully resolved order passes through the runner unchanged.
-- **The requester resolves shared facts.** The scheduler, CI job, or workbench fixes everything that must be identical across sibling orders in a `run_key`: commit ids for branch names, policy versions, precision defaults, and the case list when it is knowable without running the target. Resolving these once is what keeps both sides of a comparison on the same values.
-- **The runner resolves only facts about its own machine.** These are working-tree state (HEAD, dirty flag, tree id), the case list for harnesses that enumerate cases only by listing them from the prebuilt target, and the values actually enforced by the policy. It then records the resolved order as a provenance artifact before execution starts. A `plan` entry the runner filled in this way carries `from`, the suite's `filter` or `include` pattern it was expanded from, so a runner-resolved entry stays traceable to what generated it, distinct from one a scheduler hand-authored.
-- **The runner refuses unresolved shared fields.** A draft that still names a branch, or a policy without a version, is refused rather than resolved against the runner's local clone. That would infer the run from leftovers on the machine, which `runner.md` principle 1 forbids.
-
-So a person on a laptop can hand the runner a loose draft whose target is `working_tree`, which is only meaningful on that machine anyway, while a fleet order arrives already pinned.
-
-Where results are delivered (store URL, local file) is an invocation argument, not an order field. Replaying an order on another machine shouldn't silently post to the original store.
+A laptop user can submit a loose `working_tree` draft. Fleet orders arrive pinned. Pass the destination (store URL or local file) at invocation so replay elsewhere cannot silently post to the original store.
 
 ### 3.3 Benchmark suite location (addendum)
 
-§3's field table and §3.1 name only the subject's target, yet every non-thin result requires `benchmark.source` and `benchmark.revision` (`benchmark-result-schema.md` §4.1, §5.2) alongside `provenance.benchmark_dirty`/`benchmark_tree`. The order therefore says where the *benchmark* suite's own code lives with an optional `benchmark` object, `{source, revision}`, mirroring `sourceRef` and a bare revision key the way `target.kind: revision` does. When present, the runner records that revision the same way it records `target`'s, from the benchmark checkout it is pointed at; it does not fetch it. When absent, the benchmarks are assumed to live in the same checkout as `target`, and the runner reuses `target`'s resolved source, revision, dirty flag, and tree for `benchmark.*` and `provenance.benchmark_dirty`/`benchmark_tree` — the common case where a project's benchmarks live alongside its own code. A benchmark suite with no version control is covered for a single file: `benchmark.revision` is then absent, `benchmark.source` is the `file://` URI of the file's directory (`type: directory`), `provenance.benchmark_tree` is the file's git blob id (`git hash-object FILE`), and `benchmark_dirty` is `dirty`. The file, not its directory, is the unit hashed, so what it imports is not covered. A suite inside another git repository takes that repository's source and HEAD as its revision, with the file's own blob id as the tree and `clean` when the file equals HEAD's version. The implementation applies this to suites that are source files (pyperf); a suite that is a built binary (Google Benchmark) is the subject's own. The runner finds the suite's identity itself, whatever the order says, and refuses an order whose `benchmark` disagrees with it. A `file://` source names a place on one machine, so such a series does not follow the suite to another machine or folder (the implementation's identity keeps the benchmark's source URI).
+A non-thin result requires `benchmark.source` and `benchmark.revision` alongside `provenance.benchmark_dirty` and `benchmark_tree` (result schema §§4.1, 5.2). The optional order field `benchmark` holds `{source, revision}`, pairing `sourceRef` with a bare revision key as in `target.kind: revision`.
+
+- **With `benchmark`.** Read the revision from the specified checkout as for `target`, without fetching.
+- **Without `benchmark`.** Assume a shared checkout. Reuse the subject's resolved source and revision for `benchmark.*`, along with its dirty flag and tree.
+- **Suite file in another git repository.** Use that repository's source and HEAD revision and the file's blob id as tree. Mark it `clean` if it matches the file at HEAD.
+- **Unversioned file.** Omit `benchmark.revision`. Use the directory's `file://` URI (`type: directory`), the file's git blob id (`git hash-object FILE`) as `provenance.benchmark_tree`, and `dirty` as `benchmark_dirty`. The hash excludes imports. Including the URI in identity ties history to that machine and folder.
+
+The implementation discovers identity for source suites (pyperf) and treats built binaries (Google Benchmark) as part of the subject. It refuses conflicting `benchmark` declarations.
 
 ## 4. Environment policy
 
-A policy (`benchx/environment-policy/0.1.0`) is a named, versioned list of rules. Each rule has a **check**, a **tier**, parameters, and an `on_fail` action. The tier sets both what the runner does and where the fact lands in the result.
+A `benchx/environment-policy/0.1.0` policy is a named, versioned list of rules. Each rule specifies a **check**, **tier**, parameters, and `on_fail` action. The tier determines behavior and field placement.
 
 | Tier | Runner action | On failure | Lands in result as | Enters identity? |
 |---|---|---|---|---|
@@ -102,11 +102,11 @@ A policy (`benchx/environment-policy/0.1.0`) is a named, versioned list of rules
 | `verify` | Checks before, and optionally after, execution | `refuse` or `warn`, per rule | Value read in `environment.system`, or a condition measurement; failures in `quality.warnings` | No |
 | `record` | Observes only | Never fails; unreadable = `null` or a `skipped` measurement | `environment.system` or condition measurements | No |
 
-Changing a policy's version changes environment identity, so it splits the series: the "series-splitting event, not a silent change" of `runner.md` §5.
+A new policy version changes environment identity and splits the series (runner §5).
 
 ### 4.1 Core check vocabulary
 
-The core set is small and CPU/GPU generic. Project-specific checks use a namespaced prefix (`x-arrow.*`, `x-cupy.*`) so `runner.md` open question 1 can be settled case by case without a schema change.
+Core checks span CPUs and GPUs. Project-specific checks use a namespace such as `x-arrow.*` or `x-cupy.*` to extend the vocabulary without a schema change (runner question 1).
 
 | Check | Parameters | Laptop policy | Tuned-node policy |
 |---|---|---|---|
@@ -124,15 +124,15 @@ The core set is small and CPU/GPU generic. Project-specific checks use a namespa
 | `thermal.throttle` | counters to diff | record | verify, warn |
 | `thermal.temperature` | sensors, sample interval s | record | record |
 
-Only conditions of the launched process (`threads.max`, `cpu.affinity`, `gpu.device`, `accel.sync`) can be `enforce`; machine state (`cpu.governor`, `cpu.boost`, `cpu.smt`, `gpu.clocks-locked`) is `verify` or `record`, because an operator sets it and the runner does not. A laptop policy mostly records; a tuned-node policy mostly verifies and enforces on the process. Both produce results in the same shape, which is what lets one runner serve both.
+Among core checks, only `threads.max`, `cpu.affinity`, `gpu.device`, and `accel.sync` allow `enforce`. Operators set machine state, so governor, boost, SMT, and GPU clock locks allow only `verify` or `record`. Laptop policies mostly record. Tuned nodes mainly verify and enforce. Both use the same result format.
 
 ### 4.2 Refusal is still a result
 
-`runner.md` §6 says an unsatisfiable policy refuses the run "with the reason reported". Principle 5 of the same document says every outcome is a result. This schema reconciles the two: a refusal emits one `error` result per `plan` entry with `measurement.reason = "policy-unsatisfied-<check>"`. Nothing is measured, but nothing goes missing either.
+To report refusal before measurement while accounting for every outcome (runner §6 and principle 5), emit one `error` per `plan` entry with `measurement.reason = "policy-unsatisfied-<check>"`.
 
 ## 5. Run context
 
-The runner fills existing measurement-result fields and defines no new ones. What it does define are two conventions for the open objects: an environment identity schema and a set of condition measurements.
+The runner uses existing result fields. It defines conventions for environment identity and condition measurements.
 
 ### 5.1 Identity and revision
 
@@ -157,9 +157,7 @@ GPU UUIDs stay out of identity, because swapping a card of the same model should
 
 ### 5.3 System and condition measurements
 
-The runner reads two kinds of thing about the machine, and they land in two places (`benchmark-result-schema.md` §4.2).
-
-**The system** is constitutive and fixed for the attempt. Its fields go in `coordinates.environment.system`, nested by group, and are copied to every result of the attempt. A fact the runner tried to read and could not is `null`; a fact it did not try to read is absent.
+**System facts** describe fixed properties of an attempt (result schema §4.2). Group them in `coordinates.environment.system` on every result. Use `null` for failed reads and omit unattempted fields.
 
 | Field | Typical source (Linux) |
 |---|---|
@@ -185,7 +183,7 @@ Throttle evidence is recorded separately from temperature. It's the signal that 
 
 ## 6. Outcome statuses
 
-Every `plan` entry ends as exactly one result, using the five statuses the result schema already has. Each result carries its entry id in `provenance.info.plan_entry`. A plan entry with no result therefore means the runner itself died: the run was **lost**, not skipped.
+Every planned entry yields exactly one result with one of five statuses and its id in `provenance.info.plan_entry`. A missing planned result means the runner died and the run was **lost**. An explicit skip still produces a result.
 
 | Runner outcome | Stage | `measurement.status` | `measurement.reason` | Extra evidence |
 |---|---|---|---|---|
@@ -202,9 +200,9 @@ Every `plan` entry ends as exactly one result, using the five statuses the resul
 | Policy check failed with `warn` | prepare / after | unchanged | — | `quality.warnings` entry |
 | Runner process killed | any | no result | — | resolved order shows the gap |
 
-Reasons are drawn from a closed list of codes, optionally followed by a hyphen and a detail, so dashboards can group failures by prefix without parsing free text.
+**Reason format.** Choose a code from the closed list so dashboards can group failures by prefix. `measurement.reason` must match `^[a-z0-9]+([.-][a-z0-9]+)*$` (`schemas/measurement-result/0.1.0/schema.json`), as in the [adapter's](harness-adapter.md) `harness.no-output`. Join words and optional details with hyphens. Thus `policy-unsatisfied-<check>` requires a compatible `<check>` name such as `gpu.clocks-locked`. The schema allows `.` and `-` between lowercase alphanumeric segments, excluding `:`.
 
-**Reason format.** The result schema's `measurement.reason` pattern is `^[a-z0-9]+([.-][a-z0-9]+)*$` (`schemas/measurement-result/0.1.0/schema.json`): lowercase alphanumeric segments joined only by `.` or `-`. Codes therefore join words with `-` (matching `harness-adapter.md`'s `harness.no-output`-style reasons), and a code and its detail are joined with `-` too (`policy-unsatisfied-<check>`), since the pattern permits no other separator, such as `:`. `<check>` must itself be hyphen-safe for the composed reason to validate, which is why the check is named `gpu.clocks-locked` in §4.1. The cost is that the boundary between the fixed code and the open check name is not unambiguous: joined by the same character multi-word codes use, it is visible only to a human who knows the closed code list, not to an automated grouping-by-prefix reader. A structured alternative — keeping `policy-unsatisfied` as the whole `reason` and carrying `<check>` in a separate field (a new `constraint`-adjacent field, or `provenance.info`) instead of concatenating it — would preserve the separation properly; that's a result-schema change and is left open.
+Hyphens alone cannot tell an automated reader where a multiword code ends without the code list. An alternative would keep `policy-unsatisfied` in `reason` and place the check beside `constraint` or in `provenance.info`. This would require a result schema change and remains open.
 
 ## 7. Versioning and hashing
 
@@ -224,9 +222,9 @@ work_order_sha256 = SHA-256("benchx-work-order-v1\0" + JCS(resolved_order))
 policy_sha256     = SHA-256("benchx-env-policy-v1\0" + JCS(policy))
 ```
 
-- **Only resolved orders are hashed.** A draft has no stable meaning, so it has no hash.
-- **A policy's `(name, version)` is bound to one hash.** The store rejects a second policy body under the same name and version. That enforces "loosening a policy splits the series" in the store rather than by convention.
-- **Compatibility:** a runner must refuse an order whose major `schema_version` it doesn't know. Minor versions only add optional fields, and older runners ignore them only if the field is in the schema's `ignorable` list. Otherwise they refuse, because silently ignoring a precision or policy field would produce a result that misdescribes itself.
+- Hash only resolved orders. Drafts have no stable meaning.
+- Bind each policy `(name, version)` to one hash. The store rejects a different body under the same pair, enforcing a series split on policy changes.
+- Refuse unknown major `schema_version` values. Minor versions may add only optional fields. Older runners must refuse unknown fields unless explicitly listed as `ignorable`, since ignoring precision or policy can misrepresent a run.
 
 ## 8. Worked example: Arrow on a laptop
 
@@ -292,9 +290,9 @@ The runner also emits sibling results under the same `attempt_key`: `load-averag
 
 ## 9. Open questions
 
-1. **Multi-node benchmarks.** 0.1.0 targets one node per order. Should a later version allow a node group (`target.nodes[]` plus a coordinator role), or should a distributed benchmark stay a harness concern behind a single coordinator runner?
-2. **Who stores resolved orders?** The order doubles as the run manifest, but the runner is store-unaware. Does the runner upload the order as an artifact alongside results, or does the requester (scheduler, workbench) keep it?
-3. **Case listing failure before the plan exists.** §3.2 lets the runner expand `plan` by listing cases from the prebuilt target for harnesses that enumerate them only that way. If listing fails, or the target is unidentifiable, there are no plan entries to attach `error` results to. Does the runner emit a single order-level `target-unavailable` result, and under which workload coordinates?
-4. **Sampling overhead.** Sampling temperature and frequency during execution can itself disturb the measurement. What default interval (e.g. 1 s) and core placement keep it negligible, and should the policy be able to turn sampling off?
-5. **Delivery in the order?** This draft makes the result destination an invocation argument. Are there cases, such as CI, where the order should carry it?
-6. **Refusal as results.** §4.2 turns a policy refusal into one `error` result per plan entry, which goes beyond `runner.md` §6's "refused before execution". Keep that, or report refusals only to the requester?
+1. **Multi-node benchmarks.** Should a future order name `target.nodes[]` and a coordinator, or should the harness coordinate behind one runner?
+2. **Manifest storage.** Should the store-unaware runner upload resolved orders with results, or should the scheduler or workbench retain them?
+3. **Failure before planning.** If listing or identification fails before `plan` exists (§3.2), should one order-level `target-unavailable` result represent it? Which workload coordinates would apply?
+4. **Sampling overhead.** Which default interval (e.g. 1 s) and core placement minimize temperature and frequency probe interference? May policy disable sampling?
+5. **Delivery.** Should CI or other deployments put the destination in the order instead of passing it at invocation?
+6. **Refusals.** Keep per-entry errors (§4.2) or report only to the requester (runner §6)?
