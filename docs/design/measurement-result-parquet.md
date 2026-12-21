@@ -8,13 +8,13 @@
 
 ## 1. Scope
 
-This document defines the columns under which a validated measurement result (§5.2 ingest object) is stored in Parquet: the mapping from the message JSON Schema to Arrow types, implemented in `src/benchx/parquet.py`, and a small program that writes them from JSON files, `tools/json_to_parquet.py`. It defines nothing about the message itself.
+`src/benchx/parquet.py` maps validated [ingest objects](benchmark-result-schema.md) (§5.2) to Arrow columns. `tools/json_to_parquet.py` writes them from JSON files. The result schema alone defines the message.
 
-One row is one result, that is one attempt and one quantity. These *message columns* hold the reported facts only. Fingerprints, derived estimates, and entity tables are computed by a store and sit beside them (§4). The mapping is not byte-preserving, so a store that needs the original document keeps it beside the columns, as the local store does in its `document` column.
+Each row represents one attempt and quantity. *Message columns* contain only reported facts. Stores add fingerprints, derived estimates, and entity tables separately (§4). The mapping loses byte-level detail. Stores needing the document keep it separately, as the local `document` column does.
 
 ## 2. Mapping
 
-The Arrow schema is derived from `src/benchx/schemas/measurement-result/0.1.0/schema.json` by the rules below, so it follows the message schema without being maintained by hand.
+Derive Arrow types from `src/benchx/schemas/measurement-result/0.1.0/schema.json` as follows.
 
 | JSON Schema node | Arrow and Parquet type |
 |---|---|
@@ -31,7 +31,7 @@ The Arrow schema is derived from `src/benchx/schemas/measurement-result/0.1.0/sc
 | boolean | `bool` |
 | any other `const`, `enum`, `oneOf`, or `allOf` | an error, so that a schema change the rules do not cover is noticed rather than stored loosely |
 
-Open objects stay JSON because their keys are project-defined: workload parameters, subject configuration, the protocol, environment identity and system description, resource selection, labels, and procedure. Canonical text makes equal values equal strings. A store promotes a key to a typed column only when a query needs it.
+Project-defined keys keep workload parameters, subject configuration, protocol, environment identity and system description, resource selection, labels, and procedure in JSON. Canonicalization gives equal values identical strings. Promote keys to typed columns only as queries require.
 
 ## 3. Resulting schema
 
@@ -117,9 +117,9 @@ The checksum matters while 0.1.0 is a draft that changes under one URI.
 
 ## 4. Beside the message columns
 
-A store adds the columns it derives at ingest after the message columns, and may copy a key out of an open object into a typed column when a query needs it. The local store adds its project, `reported_coordinates_fingerprint`, `payload_sha256`, an attempt signature, the canonical `document`, and the work order the result references (`parquet.DERIVED`; `prototype-design.md` §4). Those columns and the store's layout belong to the store's design, not to this document.
+Stores append derived columns after the message columns. The local store adds project, `reported_coordinates_fingerprint`, `payload_sha256`, attempt signature, canonical `document`, and referenced work order (`parquet.DERIVED`, [prototype design](prototype-design.md) §4). Each store defines its own layout.
 
-Because the Arrow schema is derived, a change to `schema.json` changes the file schema. A file written in one go, as the program in §5 writes it, holds rows of one message schema, and `benchx.message_schema_sha256` names it. The local store rewrites its file at every ingest and carries the older rows over under PyArrow's permissive schema unification, so its checksum names the schema of the last write, not of every row. What happens to those older rows depends on the change:
+Changing `schema.json` changes the Arrow schema. A single write (§5) uses one message schema identified by `benchx.message_schema_sha256`. The local store rewrites on every ingest, carrying old rows forward through PyArrow's permissive schema unification. Its checksum identifies the latest write's schema, which may differ from the original schema of older rows.
 
 | Change to the message schema | Appending to a file written before it |
 |---|---|
@@ -128,11 +128,11 @@ Because the Arrow schema is derived, a change to `schema.json` changes the file 
 | an integer becomes a number | older rows are widened to `float64` |
 | a required field is added, or a type changes otherwise | the append fails and the file is left as it was |
 
-Only the first is a compatible change. The others are a new message contract, which belongs in a new file. Nothing reads the checksum yet, so the store does not refuse them itself: two pass silently and the last surfaces as a PyArrow error.
+Only optional additions are compatible. Other changes require a new contract and file. The store does not check the checksum yet, so removals and widening pass silently and the last case raises a PyArrow error.
 
 ## 5. Writing and reading
 
-The program reads each document strictly and checks it as `bx validate` does, then writes all documents given to it as the rows of one file. It runs from a checkout, since `tools/` is not part of the installed package:
+Run from a checkout (`tools/` is unpackaged). The converter checks each document like `bx validate` and writes one file.
 
 ```bash
 pip install -e .
@@ -140,15 +140,15 @@ python tools/json_to_parquet.py results.parquet \
     src/benchx/schemas/measurement-result/0.1.0/examples/*.json
 ```
 
-Input is strict because JSON Schema validation only sees a message after it has been parsed, when some defects are already invisible. Messages use the I-JSON data model (RFC 7493), and `benchx.core.loader` rejects what falls outside it before validating:
+Before schema validation, `benchx.core.loader` rejects I-JSON violations (RFC 7493) that parsing could conceal.
 
-- **Duplicate object keys.** A parser keeps one of them silently, so two readers could store different values for the same message.
-- **`NaN`, `Infinity`, and `-Infinity`.** Python's parser accepts these tokens although JSON does not, and they have no place in a finite observation.
-- **Integers beyond ±(2^53 − 1).** A larger value is read differently by parsers that hold numbers as binary64, so it would not mean the same thing to every reader, and RFC 8785 cannot serialize it.
+- **Duplicate keys** can yield different values across readers.
+- **`NaN`, `Infinity`, and `-Infinity`** pass Python's parser but violate JSON and finite observation rules.
+- **Integers beyond ±(2^53 − 1)** risk binary64 precision loss and cannot be serialized by RFC 8785.
 
-RFC 8785 is the canonical form the `json` columns hold and the schema checksum is computed over. One rejected document fails the run and nothing is written.
+RFC 8785 defines canonical text for `json` columns and schema checksums. One rejected document fails the run and leaves the entire batch unwritten.
 
-Any Arrow-capable engine reads the result directly, and the same query runs against the local store, `store.parquet`, since its row begins with these columns. In DuckDB, structs are addressed with dots, the observation list with list functions, and JSON columns with JSON paths:
+Any Arrow-capable engine can query these columns in the output or local `store.parquet`. DuckDB uses dots for structs, list functions for observations, and JSON paths for open fields.
 
 ```sql
 SELECT coordinates.workload.name     AS workload,
@@ -172,7 +172,7 @@ truncate      wall-time        5     0.000128  perf_counter
 
 The temperature is a condition of the wall-time attempt, read from a sensor rather than timed. The overhead ratio is an aggregate-only compound result, so it has no observations.
 
-`tests/test_parquet.py` checks the mapping over the examples (row order, nullability, canonical JSON, observation values, file metadata, and that nothing a message reports is dropped), that the listing in §3 is the derived schema, the rules that must fail, and the program.
+`tests/test_parquet.py` verifies the converter, failure cases, §3 listing, and example mappings, including row order, nullability, canonical JSON, observations, file metadata, and completeness.
 
 ## 6. Not covered
 
