@@ -12,15 +12,15 @@ This model supports ingest, comparison and migration without assigning
 unsupported statistical meaning. Detection, alerts, thresholds, scheduling, run
 lifecycle and environment setup are outside scope.
 
-> A **measurement result** records one attempt’s evidence for one quantity and workload variant, with conditions and provenance. Keep individual observations when available. Aggregate-only results are valid.
+> A **measurement result** records one attempt's evidence for one quantity and workload variant, with conditions and provenance. It holds repeated measurements as observations when available; aggregate-only results are valid.
 
 An attempt can report CPU time, GPU time, peak memory and correctness
 separately, each with its own unit and a shared `attempt_key`. Retries get new
 keys.
 
-> **Reported coordinates** describe what was measured and under what conditions. They include project, designated source, benchmark identity, workload variant, subject, protocol, environment and optional resource selection. They exclude the axis revision, quantity and provenance (including attempt/run keys and timestamps).
+> **Reported coordinates** describe what was measured and under what conditions. They include project, designated source, benchmark identity, workload variant, subject, protocol, environment and optional resource selection. They exclude the revision axis, quantity and provenance (including attempt/run keys and timestamps).
 
-> **Comparison identity** comprises the coordinates that project policy requires to match. Producers report coordinates and never declare identity or series membership.
+> **Comparison identity** comprises the coordinates that project policy requires to match for points to be in a series. Producers report coordinates and never declare identity or series membership.
 
 > A **series** tracks estimates across designated subject revisions.
 >
@@ -41,11 +41,12 @@ components (§4.2).
 
 **Coordinates** describe fixed aspects of the attempt (code, build, hardware,
 kernel, C library, runtime, timer and calibration rule). **Measurements**
-include the measurand and sibling conditions such as temperature, load and clock
-frequency (§4.4). Quantity identifies what the number measures. Neither quantity
-nor estimator is a coordinate. Field placement stays fixed across policies.
-A Parquet-read study may ignore kernel and glibc
-revisions while a `malloc` study must match glibc because it is under test.
+include the measurand and condition measurements (such as temperature, load and
+clock frequency), each a sibling result sharing `attempt_key` (§4.4). Quantity
+identifies what the number measures; neither quantity nor estimator is a
+coordinate. Identity policy, not field placement, decides whether a coordinate
+splits history: a Parquet-read study may ignore kernel and glibc versions while
+a `malloc` study must match glibc because it is under test.
 
 For example, consider this Apache Arrow series.
 
@@ -59,7 +60,7 @@ For example, consider this Apache Arrow series.
 - environment: runner `bench-01` with a specified CPU and core policy, running Python 3.12; resource selection: absent, or a GPU UUID/device index for a per-device result.
 
 Each revision contributes zero or more results. Here, changing parameters,
-quantity, protocol, environment identity or estimator starts a series. Changing
+quantity, protocol, environment identity or estimator splits out into a new series. Changing
 only the estimator keeps the same coordinates. This policy ignores kernel and
 glibc changes. Run and attempt keys and timestamps never split history.
 
@@ -102,13 +103,14 @@ In metrology, the quantity intended for a workload variant at a revision is the 
    to policy (§4.3).
 2. **Follow subject revision.** Ingest time cannot order history. Dirty state
    belongs to results (§4.1).
-3. **Split tuples.** Emit each named scalar quantity and unit as a separate
-   result linked by `attempt_key`.
+3. **One quantity per result.** Emit each named scalar quantity and unit as a
+   separate result linked by `attempt_key`, splitting tuple outputs.
 4. **Separate placement from identity.** Classify facts by meaning. Change
    history grouping through a new policy without rewriting results or mappings
    (§§4.2–4.3).
-5. **Identify the shared host** in the environment. Optional resource selection
-   identifies the CPU set, GPU or partition a result applies to.
+5. **Identify host and resource separately.** Environment identifies the shared
+   host; optional resource selection identifies the CPU set, GPU or partition a
+   result applies to.
 6. **Prefer observations.** Accept aggregate-only history marked
    producer-supplied.
 7. **Type summaries.** Distinguish estimates, statistics, uncertainty, intervals
@@ -124,7 +126,7 @@ In metrology, the quantity intended for a workload variant at a revision is the 
     correctness verdicts and alerts neither affect identity nor imply a verdict.
 12. **Extend quantities by configuration.** Meaning and unit become immutable on
     first use (§4.4).
-13. **Record observed coordinates.** Keep requests in the cited order (§4.2).
+13. **Record observed coordinates.** Keep requests in the cited work order (§4.2).
 
 ## 4. Minimal schema
 
@@ -159,8 +161,9 @@ Key `revision` by clean VCS id. Clean and dirty runs at one commit share a row.
 Required provenance flags `subject_dirty` and `benchmark_dirty` distinguish
 `clean`, `dirty` and `unknown`. Mark dirty when tracked content, mode or
 presence differs from HEAD or a submodule changes commit or has local changes.
-Otherwise a known unchanged checkout is clean. The runner adds
-`dirty-subject-tree` or `dirty-benchmark-tree` as applicable. Flags, ids and
+Otherwise a known unchanged checkout is clean. When a flag is `dirty`, the
+runner adds the matching `dirty-subject-tree` or `dirty-benchmark-tree` quality
+warning. Flags, ids and
 warnings let consumers filter or annotate changes that asv would silently chart
 as the commit. Within-run dirty comparisons are local-only (§5.5).
 
@@ -284,7 +287,7 @@ Apply three placement tests.
 
 - **What changes?** Artifact settings belong to subject, exercise and
   measurement settings to protocol, and surrounding system facts to
-  `environment.system`. Choose one coordinate for consistency across adapters.
+  `environment.system`. Place each fact in one destination for adapter consistency.
 - **Intended or realized?** Put adaptive minimum duration and requested cache
   resets in protocol, realized loop count and actual resets in procedure. Use
   system readings when available, warning `requested-value-mismatch` on
