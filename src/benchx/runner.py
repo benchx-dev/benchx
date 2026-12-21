@@ -195,7 +195,7 @@ def _path_of(uri) -> str:
 VERBOSE_OUTPUT_LINES = 2000
 
 # Written once into the artifacts folder and overwritten by every case: named on the first case's line only.
-SHARED_ARTIFACTS = ("params-helper", "asv-runtime")
+SHARED_ARTIFACTS = ("params-helper", "asv-runtime", "pytest-runtime")
 
 
 def _case_line(results, warnings, run_, duration, load, details=None) -> tuple[int, str, bool]:

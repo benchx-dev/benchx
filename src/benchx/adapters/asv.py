@@ -48,7 +48,6 @@ import logging
 import math
 import shutil
 import statistics
-import subprocess
 import tempfile
 from pathlib import Path
 
@@ -57,17 +56,14 @@ from . import benchx_params, pyperf
 from .base import (
     Unsupported,
     check_filter,
-    kill_group,
+    copy_runtime,
     last_json,
     name_only_note,
     no_cases,
-    note_case,
-    note_case_ended,
     note_cases,
     note_parameters,
     parametrized_workload,
     run_bounded,
-    stop_group,
 )
 
 # asv's skip warnings are shown to the user, as `bx` shows its other messages: the one
@@ -84,7 +80,6 @@ QUANTITIES = pyperf.QUANTITIES
 ENV_ALLOWLIST = pyperf.ENV_ALLOWLIST
 
 RUNTIME = Path(__file__).with_name("asv_runtime.py")
-PARAMS = Path(__file__).with_name("benchx_params.py")  # the runtime loads it from its own directory
 CONF_NAMES = ("asv.conf.json", "asv.conf.jsonc")
 # asv's own defaults, where an order and a benchmark both leave a setting out.
 DEFAULT_ROUNDS = 2
@@ -220,11 +215,9 @@ def list_cases(runnable, case_filter, env, timeout=None) -> list[str]:
     are reported on stderr, never run."""
     check_filter(case_filter)
     with tempfile.TemporaryDirectory() as scratch:
-        # A copy, so the script's directory on sys.path holds nothing else (adapters/ has a pyperf.py).
-        runtime = shutil.copy(RUNTIME, scratch)
-        shutil.copy(PARAMS, scratch)
+        runtime = copy_runtime(RUNTIME, scratch)
         out = run_bounded(
-            [runnable["python"], runtime, "list", str(runnable["benchmark_dir"])],
+            [runnable["python"], str(runtime), "list", str(runnable["benchmark_dir"])],
             timeout=timeout,
             what=f"listing the asv benchmarks in {runnable['benchmark_dir']}",
             env=env,
@@ -469,15 +462,6 @@ finally:
 """
 
 
-def _read_json(path: Path):
-    try:
-        return json.loads(path.read_text())
-    except (OSError, ValueError) as e:
-        if path.exists():  # an absent file is how a skipped case or a missing probe looks: not worth a line
-            logger.debug("%s exists but cannot be read: %s", path, e)
-        return None
-
-
 def run_case(runnable, case, invocation, env, timeout, native_path, env_names=None, harness_verbosity=0) -> dict:
     """One pyperf run for the case; never raises for harness failures, which become results."""
     if env_names is None:
@@ -486,91 +470,32 @@ def run_case(runnable, case, invocation, env, timeout, native_path, env_names=No
     info = runnable["benchmarks"][name]
     plan = _plan(info, invocation)
     _note_plan(info, invocation, plan)
-    stem = native_path.name.removesuffix(".native.json")
-    driver = native_path.with_name(f"{stem}.driver.py")
-    worker_env = native_path.with_name(f"{stem}.worker-env.json")
-    sidecar = native_path.with_name(f"{stem}.asv.json")
-    runtime = native_path.with_name("asv_runtime.py")
-    params = native_path.with_name(PARAMS.name)
-    shutil.copyfile(RUNTIME, runtime)
-    shutil.copyfile(PARAMS, params)
-    for stale in (native_path, worker_env, sidecar):
-        stale.unlink(missing_ok=True)
-    with tempfile.TemporaryDirectory() as scratch:
-        skipped, facts = Path(scratch, "skipped.json"), Path(scratch, "facts.json")
-        driver.write_text(
-            DRIVER.format(
-                runtime=str(runtime.resolve()),
-                digest_key=pyperf.ENV_DIGEST_KEY,
-                worker_env=str(worker_env.resolve()),
-                env_names=list(env_names),
-                benchmark_dir=str(runnable["benchmark_dir"]),
-                module=info["module"],
-                attr=info["attr"],
-                index=index,
-                case=case,
-                has_cache=bool(info["setup_cache_key"]),
-                skipped=str(skipped),
-                facts=str(facts),
-                project=runnable["project"] or "",
-            )
-        )
-        args = [
-            runnable["python"],
-            str(driver.resolve()),
-            *_flags(plan),
-            *(["--verbose"] if harness_verbosity else []),
-            "-o",
-            str(native_path.resolve()),
-        ]  # the workers are pyperf's: its --verbose
-        # Its own process group, so a timeout takes the workers down with the manager.
-        note_case(logger, args, cwd=scratch, timeout=timeout)
-        proc = subprocess.Popen(
-            args,
-            env=env,
-            cwd=scratch,
-            text=True,
-            start_new_session=True,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-        )
-        try:
-            stdout, stderr = proc.communicate(timeout=timeout)
-            status = proc.returncode
-        except subprocess.TimeoutExpired:
-            stdout, stderr = kill_group(proc)
-            status = None
-        except KeyboardInterrupt:
-            stop_group(proc)  # the group is a session of its own: the terminal's Ctrl-C did not reach it
-            raise
-        skip = _read_json(skipped)
-        observed = _read_json(facts) or {}
-    native = _read_json(native_path)
-    note_case_ended(logger, status, timeout, native_path, parsed=native is not None, skipped=skip is not None)
-    if native is not None:
-        native_path.write_text(json.dumps(native, indent=1) + "\n")
-    asv = {"benchmark": info, "case": case, "plan": plan, "skipped": skip, **observed}
-    sidecar.write_text(json.dumps(asv, indent=1) + "\n")
-    artifacts = [
-        ("driver", "text/x-python", driver),
-        ("asv-runtime", "text/x-python", runtime),
-        ("params-helper", "text/x-python", params),
-        ("asv-case", "application/json", sidecar),
-    ]
-    if worker_env.exists():
-        artifacts.append(("worker-environment", "application/json", worker_env))
-    # A worker over the benchmark's own timeout: pyperf's manager gives up with 124.
-    worker_timeout = status == PYPERF_TIMEOUT_EXIT and "timed out after" in (stdout or "").lower()
-    return {
-        "exit_status": status,
-        "timed_out": status is None or worker_timeout,
-        "stdout": stdout or "",
-        "stderr": stderr or "",
-        "native": {**(native or {"benchmarks": []}), "benchx_asv": asv},
-        "artifacts": artifacts,
-        "worker_env": _read_json(worker_env),
-        "passed_env_digest": pyperf.env_digest(env),
+    fields = {
+        "benchmark_dir": str(runnable["benchmark_dir"]),
+        "module": info["module"],
+        "attr": info["attr"],
+        "index": index,
+        "has_cache": bool(info["setup_cache_key"]),
     }
+    run = pyperf.run_driver(
+        "asv",
+        RUNTIME,
+        DRIVER,
+        fields,
+        {"benchmark": info, "plan": plan},
+        runnable=runnable,
+        case=case,
+        flags=_flags(plan),
+        env=env,
+        env_names=env_names,
+        timeout=timeout,
+        native_path=native_path,
+        harness_verbosity=harness_verbosity,
+    )  # in a scratch directory: setup_cache's pickle is kept there
+    # A worker over the benchmark's own timeout: pyperf's manager gives up with 124.
+    if run["exit_status"] == PYPERF_TIMEOUT_EXIT and "timed out after" in run["stdout"].lower():
+        run["timed_out"] = True
+    return run
 
 
 explain_warnings = pyperf.explain_warnings  # the workers are pyperf's
@@ -622,15 +547,7 @@ def translate(case: str, quantities: list[str], run: dict, attempted_: int) -> l
     plan = asv["plan"]
     planned = plan["processes"] * plan["values"]
     if asv.get("skipped") is not None:
-        return [
-            {
-                "quantity": QUANTITIES[name][1],
-                "measurement": {"status": "skipped", "reason": "harness.skipped"},
-                "procedure": {"attempted_repetitions": planned, "completed_repetitions": 0},
-                "info": {"message": asv["skipped"]["reason"]},
-            }
-            for name in quantities
-        ]
+        return pyperf.skipped(quantities, asv["skipped"]["reason"], planned)
     return pyperf.translate(case, quantities, run, planned)
 
 
