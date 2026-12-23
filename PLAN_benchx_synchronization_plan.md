@@ -20,16 +20,17 @@ helper importable on its own in a target interpreter without benchx installed.
 
 - [ ] Use the examples in design §§6.1–6.3 as contract tests. Try renamed and omitted
   parameter labels, unhashable values, no parameters and a choice that depends on two
-  parameters. Selectors receive live positional values regardless of labels.
+  parameters. ASV and pyperf selectors receive live values regardless of labels.
 - [ ] Separate declaration lookup from resolution. At the first applicable level,
-  accept either a fixed `meter` or `meter_for(*params)`. Reject both at the same level.
+  accept either `meter` or `meter_for`. Reject both at the same level. Keep
+  `meter_for(*params)` for ASV and pyperf. Use `meter_for(args, kwargs)` for pytest.
   Distinguish an absent declaration from an explicit `meter = None`.
 - [ ] Resolve only three forms. An omitted choice or `None` selects the existing loop.
   A string names a registered meter. An instance supplies a stable nonempty string
   `name` and callable `sync(value)`. Use ordinary constructors for configuration.
 - [ ] Resolve all built-ins by name alone. Import only the selected library. Leave
-  placement to the suite and use the library’s current context. Never infer a device
-  from parameters, inputs or accelerator availability.
+  placement to the suite and use the library’s current context. Only an opt-in
+  selector inspects inputs. A meter never chooses or changes the device.
 
   - `bx:jax` calls `jax.block_until_ready(value)` on the returned result.
   - `bx:cupy` captures `cupy.cuda.get_current_stream()` once at resolution and calls
@@ -78,13 +79,20 @@ may itself accept an unrelated keyword named `meter`.
 |---|---|---|
 | pyperf | In the generated driver in `pyperf.py`, use `runner.args.worker` and the live tuple from `params.combination`. Check the function’s fixed choice or selector. Use the loaded suite module for registration. | `test_pyperf.py` covers an empty tuple, renamed axes, fixed choices and a different choice for each combination. |
 | ASV | In `asv.py` and `asv_runtime.py`, resolve after successful initial setup inside the teardown guard. Search `bench.sources` in order, preserving explicit `None` that `_first` would skip. Pass `*bench.current` to the selector and keep `bench._args()` for the target. Thread the meter through `Benchmark.time_func`. | `test_asv.py` covers method, instance and module precedence, access to prepared state, cache exclusion, skips, teardown on failure and both setup scopes. |
-| pytest-benchmark | In `pytest_runtime.py`, retain the test module on the fixture. Freeze `benchmark.meter` on first use and resolve before constructing the callback. Share the resolution between normal and pedantic paths, including per-call rebinding. Preserve the target’s args and kwargs. | `test_pytest_runtime.py` and `test_pytest_benchmark.py` cover indirect fixtures, zero-argument targets, late assignment, custom registration, changing setup arguments and the returned value. |
+| pytest-benchmark | In `pytest_runtime.py`, retain the test module on the fixture. Resolve local declarations before suite defaults on first use. Share the resolution between normal and pedantic paths, including per-call rebinding. Preserve the target’s args and kwargs. | `test_pytest_runtime.py` and `test_pytest_benchmark.py` cover indirect fixtures, zero-argument targets, late assignment, custom registration, changing setup arguments and the returned value. |
 
-- [ ] Collect the four §6.3 pytest cases through `xp_bench(benchmark, xp)`.
-  Verify the fixture has no input dependency and the test creates `x` before timing.
-  Expect no meter for NumPy and CPU Torch, `bx:jax` for JAX and `bx:cupy` for CuPy.
-  Check regular and pedantic calls, missing-library skips, renamed fixtures and
-  isolation between cases. Keep device parametrization in suite code.
+- [x] Supply an empty `benchx_meter_defaults` fixture. Keep explicit assignments
+  on `benchmark` separate from the defaults. Test local overrides (including
+  `None`), same-level conflicts, late writes and one selection across batches.
+  Require a fixed choice when a selector would depend on pedantic setup.
+- [x] Ship `benchx.pytest.array_meter_defaults` as an opt-in fixture with no
+  array dependencies. Test the one-line import in real workers, no selection
+  under native pytest-benchmark, and errors for missing or ambiguous inputs.
+  Keep array-api-compat in suite examples only.
+- [ ] Verify on a CUDA host using the cdist suite with `numpy`, `cupy`, `torch:cpu`, `torch:cuda`,
+  `jax:cpu` and `jax:cuda` at three sizes. Expect no wait for NumPy and CPU
+  Torch, `bx:cupy` for CuPy, `bx:torch-cuda` for CUDA Torch and `bx:jax` for
+  both JAX variants. Skip unavailable devices without falling back to CPU.
 - [ ] When setup runs per call, wait before teardown and sum only the timed intervals.
   Preserve pytest’s calibration budget including setup and teardown. A meter bound
   to changing setup state must read the active handle when it waits.
@@ -202,7 +210,7 @@ projection, invariant, evidence and caveat machinery. Apply these changes togeth
 ```sh
 uv run --extra test --extra parquet python -m pytest -q \
   tests/test_params.py tests/test_pyperf.py tests/test_asv.py \
-  tests/test_pytest_runtime.py tests/test_pytest_benchmark.py \
+  tests/test_pytest_runtime.py tests/test_pytest_benchmark.py tests/test_array_meter_defaults.py \
   tests/test_projection.py tests/test_comparator.py tests/test_evidence.py \
   tests/test_uc02.py tests/test_uc04.py tests/test_benchmark_version.py \
   tests/test_pipeline.py tests/test_parquet.py

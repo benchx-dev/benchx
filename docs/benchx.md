@@ -370,8 +370,8 @@ a message saying so rather than be worked around.
   Fixtures are set up once per worker, and what is timed is the function passed to
   `benchmark(fn, *args, **kwargs)` or `benchmark.pedantic(fn, args, kwargs, setup=…, teardown=…)`,
   whose `setup` and `teardown` run untimed around every call (pyperf's calibration of `loops`
-  counts them, so a slow `setup` does not run for ever). Set `benchmark.meter` before the
-  first call to [wait for asynchronous work](#timing-asynchronous-work). The attributes `name`,
+  counts them, so a slow `setup` does not run for ever). Set `benchmark.meter`, `benchmark.meter_for`
+  or a [suite default for asynchronous work](#timing-asynchronous-work) before the first call. The attributes `name`,
   `group`, `extra_info` and `disabled` (False) exist (and are not recorded); the others, such
   as `stats`, fail the case, as `benchmark.weave` does.
 - **Precision** is pyperf's flags, config file and defaults. pytest-benchmark's own
@@ -482,41 +482,53 @@ A process or thread CPU clock can miss time spent waiting for the device.
 
 ### pytest-benchmark
 
-Save this as `test_arrays.py` and run
-`bx bench test_arrays.py --adapter pytest-benchmark`. Each missing library
-skips its own case. The CuPy case assumes a working GPU installation.
+To select meters from array arguments, put this line in the benchmark
+directory’s `conftest.py`. Install benchx in the target interpreter for
+this import. Native pytest-benchmark leaves the fixture unused.
 
 ```python
+from benchx.pytest import array_meter_defaults as benchx_meter_defaults
+```
+
+Save this as `test_arrays.py` and run
+`bx bench test_arrays.py --adapter pytest-benchmark`. This example uses
+array-api-compat in the suite. The fixture itself has no array dependencies.
+
+```python
+import array_api_compat as apc
 import pytest
 
 
-@pytest.fixture(params=["numpy", "torch", "jax.numpy", "cupy"])
-def xp(request):
-    return pytest.importorskip(request.param)
-
-
-@pytest.fixture
-def xp_bench(benchmark, xp):
-    meters = {"jax.numpy": "bx:jax", "cupy": "bx:cupy"}
-    benchmark.meter = meters.get(xp.__name__)
-    return benchmark
-
-
-def test_matmul(xp, xp_bench):
+@pytest.mark.parametrize("library", ["numpy", "torch", "jax.numpy", "cupy"])
+def test_matmul(benchmark, library):
+    xp = pytest.importorskip(library)
     x = xp.ones((256, 256), dtype=xp.float32)
-    if xp.__name__ == "jax.numpy":
+    if apc.is_jax_array(x):
         x.block_until_ready()
-    elif xp.__name__ == "cupy":
+    elif apc.is_cupy_array(x):
         xp.cuda.get_current_stream().synchronize()
-    xp_bench(xp.matmul, x, x)
+    benchmark(xp.matmul, x, x)
 ```
 
-This example uses CPU Torch. For CUDA Torch, select `"bx:torch-cuda"` and
-allocate the tensors on the current CUDA device. An optional suite fixture
-such as `xp_device` can parametrize the device and keep it current through
-preparation and timing. Set `benchmark.meter` before calling `benchmark(...)`
-or `benchmark.pedantic(...)`. The first use freezes the choice. Both return
-the last target result.
+The helper inspects direct positional and keyword inputs once. NumPy and
+CPU Torch need no wait. CuPy uses `bx:cupy`, CUDA Torch uses `bx:torch-cuda`
+and JAX uses `bx:jax` on CPU and GPU. Keep the CuPy or Torch device current.
+Use a custom meter for unsupported devices or work on a different stream.
+Mixed libraries, mixed Torch devices or no recognizable arrays require an
+explicit choice. For example, set `benchmark.meter = "bx:torch-cuda"` before
+timing a GPU generator that takes only dimensions. Set `benchmark.meter = None`
+to disable a suite wait.
+
+For a custom policy, replace the import with a `benchx_meter_defaults`
+fixture that returns `types.SimpleNamespace(meter_for=choose)`.
+The test can override it with `benchmark.meter` or `benchmark.meter_for`.
+Choose only one at each level. The selector receives `(args, kwargs)` as
+two arguments and returns a meter name, instance or `None`. With no
+declaration, timing ends at return.
+
+The first call to `benchmark` or `benchmark.pedantic` freezes the choice.
+With `pedantic(setup=...)` and no fixed arguments, override a selector
+with a fixed meter or `None` before the call. Both forms return the last result.
 
 ### Custom meters
 

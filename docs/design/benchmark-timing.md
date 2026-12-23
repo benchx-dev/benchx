@@ -181,7 +181,7 @@ ignores the method’s return value. A device or stream meter can ignore its arg
 
 | Choice | Example | Effect |
 |---|---|---|
-| Omitted or `None` | `None` | Leave the timing loop unchanged. |
+| No declaration or explicit `None` | `None` | Leave the timing loop unchanged. |
 | Registered name | `"bx:jax"` | Look up a meter by name in the worker. |
 | Meter object | `CuPyStreamMeter()` (§6.2) | Use the supplied instance. |
 
@@ -229,8 +229,8 @@ def benchx_register_meters(registry):
     registry.register(CuPyStreamMeter())
 ```
 
-To use this example, put the hook in the benchmark module and select
-`"lab:cupy-stream"` in place of `"bx:cupy"` in §6.3. The worker calls the hook once
+To use this example, put the hook in the benchmark module and set
+`benchmark.meter = "lab:cupy-stream"` before the pytest call in §6.3. The worker calls the hook once
 to resolve the custom name in the case’s registry. Duplicate or unknown names fail
 before timing. Passing `CuPyStreamMeter()` directly bypasses registration.
 
@@ -285,33 +285,61 @@ module, in that order. At one level choose either `meter` or `meter_for`. Explic
 `None` disables an inherited meter. A bound `meter_for` can use prepared state.
 It receives only the declared parameters. Cached setup data goes to the benchmark.
 
-**pytest-benchmark.** The fixture chooses a meter from `xp` alone. Each test prepares
-its own data immediately before calling the fixture.
+**pytest-benchmark.** A suite may use different parameter names for the same
+operation. The target arguments become available when the test calls
+`benchmark(fn, *args, **kwargs)`. Select from those values once per worker,
+before constructing the timing callback. Never call the target to discover a meter.
+
+The adapter supplies an empty `benchx_meter_defaults` fixture. The suite can
+override it in `conftest.py`. Search two levels in order.
+
+1. Attributes explicitly assigned on `benchmark` by the test or its fixtures.
+2. Attributes of the object returned by `benchx_meter_defaults`.
+
+Stop at the first level declaring `meter` or `meter_for`. Both at that level
+are an error. Explicit `meter = None` suppresses a suite selector. A callable
+`meter_for(args, kwargs)` receives the positional tuple and keyword dictionary,
+including any target keywords named `meter` or `meter_for`. Its result is final,
+including `None`. Without a declaration the worker uses ordinary timing.
+
+For example, a suite using array-api-compat can select by device for Torch
+inputs. The suite owns this dependency and keeps the selected CUDA device current.
 
 ```python
+from types import SimpleNamespace
+
+import array_api_compat as apc
 import pytest
 
 
-@pytest.fixture(params=["numpy", "torch", "jax.numpy", "cupy"])
-def xp(request):
-    return pytest.importorskip(request.param)
+def torch_meter(args, kwargs):
+    xs = [x for x in (*args, *kwargs.values()) if apc.is_array_api_obj(x)]
+    xp = apc.array_namespace(*xs, use_compat=False) if xs else None
+    if xp is None or not apc.is_torch_namespace(xp):
+        raise ValueError("set benchmark.meter explicitly")
+    devices = [apc.device(x) for x in xs]
+    if all(d.type == "cpu" for d in devices):
+        return None
+    if all(d.type == "cuda" and d.index == xp.cuda.current_device() for d in devices):
+        return "bx:torch-cuda"
+    raise ValueError("unsupported or mixed devices")
 
 
 @pytest.fixture
-def xp_bench(benchmark, xp):
-    meters = {"jax.numpy": "bx:jax", "cupy": "bx:cupy"}
-    benchmark.meter = meters.get(xp.__name__)
-    return benchmark
-
-
-def test_matmul(xp, xp_bench):
-    x = xp.ones((256, 256), dtype=xp.float32)
-    xp_bench(xp.matmul, x, x)
+def benchx_meter_defaults():
+    return SimpleNamespace(meter_for=torch_meter)
 ```
 
-This example assumes CPU Torch. For Torch on CUDA, add `"torch": "bx:torch-cuda"`
-to the mapping. If device choice varies, the suite can parametrize `xp_device` and
-set the device context for both setup and timing.
+Alternatively, the [array fixture](../benchx.md#timing-asynchronous-work)
+provided by `benchx.pytest` recognizes direct inputs from already loaded
+libraries without an array dependency. Both approaches leave placement to
+the test. A scalar-only GPU generator or work on another stream may require
+an explicit override.
+
+The first use freezes both attributes. With `pedantic`, select from fixed
+arguments before setup. If setup is present without fixed inputs, a selector
+would see no data. Require a fixed choice (including `None`) in that case.
+This avoids extra setup calls and changing meters between iterations.
 
 ## 7. Timing semantics
 

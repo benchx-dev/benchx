@@ -559,7 +559,7 @@ def test_runs_from_the_checkout(suite, capsys):
 
 
 def test_xp_bench_selects_by_fixture_before_regular_and_pedantic_calls(suite):
-    # The four cases from benchmark-timing §6.3. Install stand-ins only in the
+    # The original fixed-meter fixture still works. Install stand-ins only in the
     # target interpreter so this exercises discovery and real pyperf workers on CPU.
     (suite / FILE).write_text(
         textwrap.dedent("""
@@ -711,3 +711,38 @@ def test_unversioned_test_preserves_timing_and_reports_mapping_errors_before_std
         "synchronization": "per-call",
         "meter": "lab:wait",
     }
+
+
+def test_array_meter_defaults_in_conftest(suite):
+    """Use the public fixture alias and real workers, with a CPU stand-in for JAX."""
+    (suite / "benchmarks" / "conftest.py").write_text(
+        "from benchx.pytest import array_meter_defaults as benchx_meter_defaults\n"
+    )
+    (suite / FILE).write_text(
+        textwrap.dedent("""
+        import sys
+        from types import SimpleNamespace
+
+        def test_wait(benchmark, monkeypatch):
+            class Array:
+                pass
+
+            waits = []
+            jax = SimpleNamespace(Array=Array, block_until_ready=waits.append)
+            monkeypatch.setitem(sys.modules, "jax", jax)
+            x = Array()
+            assert benchmark(lambda *, value: value, value=x) is x
+            assert waits == [x] * 9
+
+        def test_override(benchmark):
+            benchmark.meter = None
+            assert benchmark(abs, -1) == 1
+        """)
+    )
+    flags = ["--processes", "1", "--values", "2", "--warmups", "1", "--loops", "3"]
+    assert cli.main([*PB, "--run-key", "arrays", "--no-ingest", *flags]) == cli.EXIT_OK
+    found = results(suite, "arrays")
+    for test, meter in (("test_wait", "bx:jax"), ("test_override", None)):
+        doc = found[(f"{FILE}::{test}", "{}")]
+        assert doc["measurement"]["status"] == "success", doc["provenance"]["info"].get("message")
+        assert doc["coordinates"]["protocol"].get("meter") == meter

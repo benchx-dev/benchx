@@ -39,9 +39,8 @@ def stable_repr(obj) -> str:
     return text
 
 
-def meter_choice(sources, args):
-    """First declaration wins, including an explicit `meter = None`. A selector sees
-    the live parameters in declaration order, without labels or cached setup data."""
+def meter_declaration(sources):
+    """Return (fixed choice, selector) from the first declaring level, including an explicit meter = None."""
     for source in sources:
         fixed = getattr(source, "meter", _MISSING)
         selector = getattr(source, "meter_for", _MISSING)
@@ -50,10 +49,16 @@ def meter_choice(sources, args):
                 raise ValueError("declare only one of meter and meter_for at the same level")
             if not callable(selector):
                 raise TypeError("meter_for must be callable")
-            return selector(*args)
+            return None, selector
         if fixed is not _MISSING:
-            return fixed
-    return None
+            return fixed, None
+    return None, None
+
+
+def meter_choice(sources, args):
+    """ASV and pyperf selectors receive the live parameters in declaration order."""
+    fixed, selector = meter_declaration(sources)
+    return fixed if selector is None else selector(*args)
 
 
 def _custom_meter(obj):
