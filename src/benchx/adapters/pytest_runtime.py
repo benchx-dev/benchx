@@ -28,6 +28,7 @@ import json
 import os
 import sys
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -155,29 +156,49 @@ def list_suite(root, suite) -> dict:
 class Fixture:
     """The `benchmark` fixture: calling it times the function with pyperf, in this worker."""
 
-    def __init__(self, runner, case, node, keep_gc=False):
+    def __init__(self, runner, case, node, keep_gc=False, *, defaults=None):
         self._runner, self._case, self.used, self.done = runner, case, False, False
         self._keep_gc = keep_gc
-        self._module, self._meter = node.module, None
+        self._module = node.module
+        # Only assigned attributes participate in lookup. The public getters also return None when unset.
+        self._local = SimpleNamespace()
+        self._defaults = defaults if defaults is not None else SimpleNamespace()
         self.requested = {}  # pedantic's precision, where it differs from pytest-benchmark's defaults
         self.name, self.group, self.extra_info, self.disabled = node.name, None, {}, False
 
     @property
     def meter(self):
-        return self._meter
+        return getattr(self._local, "meter", None)
 
     @meter.setter
     def meter(self, choice):
         if self.used:
             raise RuntimeError("set benchmark.meter before calling benchmark or benchmark.pedantic")
-        self._meter = choice
+        self._local.meter = choice
 
-    def _start(self):
+    @property
+    def meter_for(self):
+        return getattr(self._local, "meter_for", None)
+
+    @meter_for.setter
+    def meter_for(self, selector):
+        if self.used:
+            raise RuntimeError("set benchmark.meter_for before calling benchmark or benchmark.pedantic")
+        self._local.meter_for = selector
+
+    def _start(self, args, kwargs, setup=None):
         """Freeze the fixture's choice before making any timing callbacks."""
         if self.used:
             raise RuntimeError("the benchmark fixture can only be used once per test")
         self.used = True
-        meter = params_.resolve_meter(self._meter, self._module)
+        choice, selector = params_.meter_declaration((self._local, self._defaults))
+        if selector is not None:
+            if setup is not None and not (args or kwargs):
+                raise ValueError(
+                    "pedantic setup without fixed arguments requires an explicit benchmark.meter (use None for no wait)"
+                )
+            choice = selector(tuple(args), dict(kwargs))
+        meter = params_.resolve_meter(choice, self._module)
         self._runner.metadata.update(params_.timing_metadata(meter))
         return meter
 
@@ -189,7 +210,7 @@ class Fixture:
         return time_func.last
 
     def __call__(self, function, /, *args, **kwargs):
-        meter = self._start()
+        meter = self._start(args, kwargs)
         return self._time(params_.timed_loop(function, args, keep_gc=self._keep_gc, kwargs=kwargs, meter=meter))
 
     def pedantic(
@@ -203,7 +224,7 @@ class Fixture:
         kwargs = kwargs or {}
         if setup is None and teardown is None:
             return self(target, *args, **kwargs)
-        meter = self._start()
+        meter = self._start(args, kwargs, setup)
         # pyperf grows `loops` until what time_func returns reaches its min_time: in its calibrating
         # workers, whose values are not kept, setup and teardown count too, or a slow setup around a
         # fast call would run for hours.
@@ -244,9 +265,13 @@ class Worker:
         self.runner, self.case, self.skipped_path, self.keep_gc = runner, case, skipped_path, keep_gc
         self.fixture, self.outcome, self.selected, self.message = None, None, 0, None
 
+    @pytest.fixture
+    def benchx_meter_defaults(self):
+        return SimpleNamespace()
+
     @pytest.fixture(name=FIXTURE)
-    def benchmark(self, request):
-        self.fixture = Fixture(self.runner, self.case, request.node, self.keep_gc)
+    def benchmark(self, request, benchx_meter_defaults):
+        self.fixture = Fixture(self.runner, self.case, request.node, self.keep_gc, defaults=benchx_meter_defaults)
         return self.fixture
 
     def pytest_collection_modifyitems(self, session, config, items):
