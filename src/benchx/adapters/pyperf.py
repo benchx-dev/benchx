@@ -2,9 +2,14 @@
 
 Driving: the suite is a Python module inside the target; a case is one of its
 functions. Each case gets a generated driver script (kept as an artifact) that
-runs `Runner.bench_func` in a child interpreter resolved from the child's own
-PATH. pyperf must be importable there, or the order is refused. Translating:
-one case's pyperf JSON (`-o`) to one measurement and procedure.
+hands the function to `Runner.bench_time_func` in a child interpreter resolved
+from the child's own PATH. pyperf must be importable there, or the order is
+refused. Translating: one case's pyperf JSON (`-o`) to one measurement and
+procedure.
+
+Timing is the asv adapter's (`benchx_params.timed_loop`): pyperf schedules the
+processes, warmups and loops, and the loop times the calls, with the collector off
+unless the order's `precision.gc` is "enabled" (`adapter.precision.gc` in `benchx.conf.json`).
 
 Parameters: pyperf has none of its own, so a function declares them as asv does,
 with the attributes `params` (one list of values per parameter, or one flat list)
@@ -13,8 +18,7 @@ calls the function with that combination as its positional arguments. The values
 are recorded as `workload.parameters`, in the strings `benchx_params` makes of
 them (asv's repr() strings). A filter is searched in `function(p0, p1)` for such
 a function, so its bare name selects every combination (`benchx_params.expand`).
-`setup`, `teardown` and `skip_params` are asv's, and pyperf's `bench_func` has no
-place for them.
+`setup`, `teardown` and `skip_params` are asv's and are not read.
 
 Version: a function has one, as in asv, so that an edited benchmark is not compared with its
 old self. It is the function's `version` attribute when it has one, else a hash of its source
@@ -33,26 +37,27 @@ import hashlib
 import json
 import logging
 import shutil
-import subprocess
+import tempfile
 import tomllib
 from pathlib import Path
+from typing import NamedTuple
 
 from .. import snapshot
 from . import benchx_params
 from .base import (
     Unsupported,
     check_filter,
-    kill_group,
+    copy_runtime,
     last_json,
     name_only_note,
     no_cases,
-    note_case,
     note_case_ended,
     note_cases,
     note_parameters,
     parametrized_workload,
+    read_json,
     run_bounded,
-    stop_group,
+    run_case_process,
 )
 
 logger = logging.getLogger(__name__)
@@ -62,7 +67,7 @@ NAME = "pyperf"
 SUITE_IS_SOURCE = True
 CONTEXT_KEY = "pyperf"
 WORKLOAD_PARAMETERS = False
-PRODUCER = {"name": "benchx/pyperf-adapter", "version": "0.2.0", "mapping_version": "pyperf-to-benchx/v1"}
+PRODUCER = {"name": "benchx/pyperf-adapter", "version": "0.4.0", "mapping_version": "pyperf-to-benchx/v2"}
 
 QUANTITIES = {
     "wall-time": ("values", {"name": "wall-time", "unit": "s", "direction": "lower-is-better"}),
@@ -75,6 +80,7 @@ DEFAULTS = {
     "values": 3,
     "calibration": {"mode": "adaptive", "minimum_sample_seconds": 0.1},
     "warmup": {"mode": "count", "n_warmup": 1},
+    "gc": "disabled",  # benchx's, not pyperf's: as asv and timeit time
 }
 # With no suites[].filter, the module's functions named like this are the cases.
 DEFAULT_CASE_PREFIXES = ("bench_", "benchmark_")
@@ -93,8 +99,8 @@ def env_digest(env: dict) -> str:
     return hashlib.sha256(text.encode()).hexdigest()
 
 
-def protocol(precision: dict) -> tuple[dict, list[str]]:
-    """The full protocol that will apply, and the pyperf flags that apply it.
+def protocol(precision: dict) -> tuple[dict, dict]:
+    """The full protocol that will apply, and how `run_case` applies it: pyperf's `flags` and `gc`.
 
     pyperf repeats at two levels: worker processes, each taking a number of
     values. A level the order leaves out takes pyperf's default. `--copy-env`
@@ -139,10 +145,10 @@ def protocol(precision: dict) -> tuple[dict, list[str]]:
         "calibration": calibration,
         "warmup": warmup,
         "timer": "perf_counter",
-        "gc": "enabled",  # pyperf's loop leaves the collector as found; python_gc is recorded if a module disables it
+        "gc": precision.get("gc", DEFAULTS["gc"]),
         "environment": "inherit-all",
     }
-    return applied, flags
+    return applied, {"flags": flags, "gc": applied["gc"]}
 
 
 def _which_python(env: dict) -> str | None:
@@ -198,6 +204,8 @@ sys.modules["benchx_suite"] = module
 spec.loader.exec_module(module)
 found = []
 for name, func in sorted(vars(module).items()):
+    if name == "benchx_register_meters":
+        continue  # a suite hook, even when the case filter matches every function
     if callable(func) and getattr(func, "__module__", None) == "benchx_suite" and not name.startswith("_"):
         info = {"name": name, "params": [], "param_names": []}
         try:
@@ -317,17 +325,20 @@ spec.loader.exec_module(params)
 runner = pyperf.Runner()
 runner.parse_args()
 runner.metadata[{digest_key!r}] = _DIGEST
-if runner.args.worker:
-    # Only the allowlisted names: the digest above covers the whole environment,
-    # the file is shared, and CI environments carry secrets.
-    Path({worker_env!r}).write_text(json.dumps({{k: _ENV[k] for k in {env_names!r} if k in _ENV}}, sort_keys=True, indent=1))
+if not runner.args.worker:
+    runner.bench_time_func({case!r}, lambda loops: 0.0)  # the manager only spawns workers
+    sys.exit(0)
+
+# Only the allowlisted names: the digest above covers the whole environment,
+# the file is shared, and CI environments carry secrets.
+Path({worker_env!r}).write_text(json.dumps({{k: _ENV[k] for k in {env_names!r} if k in _ENV}}, sort_keys=True, indent=1))
 
 sys.path[:0] = [{module_dir!r}, {root!r}]
 spec = importlib.util.spec_from_file_location("benchx_suite", {module!r})
 module = importlib.util.module_from_spec(spec)
 sys.modules["benchx_suite"] = module
 spec.loader.exec_module(module)
-if runner.args.worker and {project!r}:  # after the suite's own imports, before any timing
+if {project!r}:  # after the suite's own imports, before any timing
     Path({facts!r}).write_text(json.dumps({{"project": params.installed({project!r})}}))
 func = getattr(module, {function!r})
 index = {index!r}
@@ -335,13 +346,99 @@ args = ()
 if index is not None:
     values, _, _ = params.normalize(getattr(func, "params", []), getattr(func, "param_names", []))
     args = params.combination(values, index)
-runner.bench_func({case!r}, func, *args)
+meter = params.resolve_meter(params.meter_choice([func], args), module)
+runner.metadata.update(params.timing_metadata(meter))
+runner.bench_time_func({case!r}, params.timed_loop(func, args, keep_gc={keep_gc!r}, meter=meter))
 """
 
 
-def run_case(runnable, case, flags, env, timeout, native_path, env_names=None, harness_verbosity=0) -> dict:
-    """Run one case; never raises for harness failures, which become results. A `harness_verbosity` above 0
-    asks pyperf for `--verbose`: its workers then print a line after every value they measure."""
+def run_driver(
+    name,
+    runtime,
+    template,
+    fields,
+    sidecar,
+    *,
+    runnable,
+    case,
+    flags,
+    env,
+    env_names,
+    timeout,
+    native_path,
+    harness_verbosity=0,
+    cwd=None,
+) -> dict:
+    """A `run_case` for a standalone runtime (asv's, pytest's): the runtime copied beside the native
+    output, `template` (a driver that loads it) formatted with `fields` and the paths it writes to,
+    and run under pyperf with `flags`, in `cwd` (default: a scratch directory). The case's facts,
+    with `sidecar`, are kept as `{stem}.{name}.json` and in the native output under `benchx_{name}`.
+    Never raises for harness failures, which become results."""
+    stem = native_path.name.removesuffix(".native.json")
+    driver = native_path.with_name(f"{stem}.driver.py")
+    worker_env = native_path.with_name(f"{stem}.worker-env.json")
+    sidecar_path = native_path.with_name(f"{stem}.{name}.json")
+    runtime = copy_runtime(runtime, native_path.parent)
+    for stale in (native_path, worker_env, sidecar_path):
+        stale.unlink(missing_ok=True)
+    with tempfile.TemporaryDirectory() as scratch:
+        skipped, facts = Path(scratch, "skipped.json"), Path(scratch, "facts.json")
+        driver.write_text(
+            template.format(
+                **fields,
+                runtime=str(runtime.resolve()),
+                digest_key=ENV_DIGEST_KEY,
+                worker_env=str(worker_env.resolve()),
+                env_names=list(env_names),
+                case=case,
+                skipped=str(skipped),
+                facts=str(facts),
+                project=runnable["project"] or "",
+            )
+        )
+        args = [
+            runnable["python"],
+            str(driver.resolve()),
+            *flags,
+            *(["--verbose"] if harness_verbosity else []),  # the workers are pyperf's: its --verbose
+            "-o",
+            str(native_path.resolve()),
+        ]
+        stdout, stderr, status = run_case_process(logger, args, env=env, cwd=cwd or scratch, timeout=timeout)
+        skip = read_json(skipped)
+        observed = read_json(facts) or {}
+    native = read_json(native_path)
+    note_case_ended(logger, status, timeout, native_path, parsed=native is not None, skipped=skip is not None)
+    if native is not None:
+        native_path.write_text(json.dumps(native, indent=1) + "\n")
+    case_info = {**sidecar, "case": case, "skipped": skip, **observed}
+    sidecar_path.write_text(json.dumps(case_info, indent=1) + "\n")
+    artifacts = [
+        ("driver", "text/x-python", driver),
+        (f"{name}-runtime", "text/x-python", runtime),
+        ("params-helper", "text/x-python", native_path.with_name(PARAMS.name)),
+        (f"{name}-case", "application/json", sidecar_path),
+    ]
+    if worker_env.exists():
+        artifacts.append(("worker-environment", "application/json", worker_env))
+    return {
+        "exit_status": status,
+        "timed_out": status is None,
+        "stdout": stdout,
+        "stderr": stderr,
+        "native": {**(native or {"benchmarks": []}), f"benchx_{name}": case_info},
+        "timing": _read_timing(native, case) if skip is None else _Timing({}),
+        "artifacts": artifacts,
+        "worker_env": read_json(worker_env),
+        "passed_env_digest": env_digest(env),
+    }
+
+
+def run_case(runnable, case, invocation, env, timeout, native_path, env_names=None, harness_verbosity=0) -> dict:
+    """Run one case; never raises for harness failures, which become results. `invocation` is `protocol`'s.
+    A `harness_verbosity` above 0 asks pyperf for `--verbose`: its workers then print a line after every
+    value they measure."""
+    flags = invocation["flags"]
     if env_names is None:
         env_names = snapshot.env_allowlist(env, ENV_ALLOWLIST)
     stem = native_path.name.removesuffix(".native.json")
@@ -365,6 +462,7 @@ def run_case(runnable, case, flags, env, timeout, native_path, env_names=None, h
             function=function,
             index=index,
             params=str(params.resolve()),
+            keep_gc=invocation["gc"] == "enabled",
             project=runnable.get("project") or "",
             facts=str(facts.resolve()),
         )
@@ -378,56 +476,25 @@ def run_case(runnable, case, flags, env, timeout, native_path, env_names=None, h
         "-o",
         str(native_path.resolve()),
     ]
-    # Its own process group, so a timeout takes the workers down with the manager.
-    note_case(logger, args, cwd=runnable["root"], timeout=timeout)
-    proc = subprocess.Popen(
-        args,
-        env=env,
-        cwd=runnable["root"],
-        text=True,
-        start_new_session=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
-    try:
-        stdout, stderr = proc.communicate(timeout=timeout)
-        status = proc.returncode
-    except subprocess.TimeoutExpired:
-        stdout, stderr = kill_group(proc)
-        status = None
-    except KeyboardInterrupt:
-        stop_group(proc)  # the group is a session of its own: the terminal's Ctrl-C did not reach it
-        raise
-    native = None
-    if native_path.exists():
-        try:
-            native = json.loads(native_path.read_text())
-            native_path.write_text(json.dumps(native, indent=1) + "\n")
-        except ValueError:
-            native = None
+    stdout, stderr, status = run_case_process(logger, args, env=env, cwd=runnable["root"], timeout=timeout)
+    native = read_json(native_path)
+    if native is not None:
+        native_path.write_text(json.dumps(native, indent=1) + "\n")
     note_case_ended(logger, status, timeout, native_path, parsed=native is not None)
-    captured = None
-    if worker_env.exists():
-        try:
-            captured = json.loads(worker_env.read_text())
-        except ValueError:
-            captured = None
+    captured = read_json(worker_env)
     artifacts = [("driver", "text/x-python", driver), ("params-helper", "text/x-python", params)]
     if worker_env.exists():
         artifacts.append(("worker-environment", "application/json", worker_env))
-    observed = {}
+    observed = read_json(facts) or {}
     if facts.exists():
         artifacts.append(("installed-project", "application/json", facts))
-        try:
-            observed = json.loads(facts.read_text())
-        except ValueError:
-            observed = {}
     return {
         "exit_status": status,
         "timed_out": status is None,
-        "stdout": stdout or "",
-        "stderr": stderr or "",
+        "stdout": stdout,
+        "stderr": stderr,
         "native": {**native, "benchx_pyperf": observed} if native is not None and observed else native,
+        "timing": _read_timing(native, case),
         "artifacts": artifacts,
         "worker_env": captured,
         "passed_env_digest": env_digest(env),
@@ -481,7 +548,10 @@ def case_protocol(applied: dict, run: dict, case: str) -> dict:
     """One case's protocol: the order's, and the version of the benchmark function when there is one
     (`benchx_params.source_version`), so that sides that ran different code do not agree."""
     version = run.get("benchmark_version")
-    return {**applied, "pyperf": {"benchmark_version": version}} if version else applied
+    protocol = {**applied, **case_timing(run, case).protocol}
+    if version:
+        protocol["pyperf"] = {"benchmark_version": version}
+    return protocol
 
 
 def harness(info: dict) -> dict:
@@ -508,16 +578,69 @@ def _runs(native: dict, benchmark: dict) -> list[tuple[dict, dict]]:
     return [(run, _effective(native, benchmark, run)) for run in benchmark.get("runs", [])]
 
 
+class _Timing(NamedTuple):
+    protocol: dict
+    error: str | None = None
+
+
+def _read_timing(native: dict | None, case: str) -> _Timing:
+    """Only workers contributing observations establish the timing of the case."""
+    benchmark = _benchmark(native, case)
+    if not benchmark:
+        return _Timing({})
+    agreed = {}
+    for worker, md in _runs(native, benchmark):
+        if not worker.get("values"):
+            continue
+        timer, frequency, meter = md.get("benchx_timer"), md.get("benchx_synchronization"), md.get("benchx_meter")
+        if not isinstance(timer, str) or not timer.strip():
+            return _Timing({}, "missing or invalid benchx_timer in worker metadata")
+        if frequency not in ("none", "per-call"):
+            return _Timing({}, "missing or invalid benchx_synchronization in worker metadata")
+        protocol = {"timer": timer, "synchronization": frequency}
+        if frequency == "per-call":
+            if not isinstance(meter, str) or not meter.strip():
+                return _Timing({}, "per-call synchronization requires a benchx_meter in worker metadata")
+            protocol["meter"] = meter
+        elif "benchx_meter" in md:
+            return _Timing({}, "unexpected benchx_meter without synchronization in worker metadata")
+        if agreed and agreed != protocol:
+            return _Timing({}, f"workers disagree on timing: {agreed} and {protocol}")
+        agreed = protocol
+    return _Timing(agreed)
+
+
+def case_timing(run: dict, case: str) -> _Timing:
+    """Share the driver's validation between protocol and translation. Captured runs have only native data."""
+    if run.get("timed_out"):
+        return _Timing({})
+    if "timing" in run:
+        return run["timing"]
+    return _read_timing(run["native"], case)
+
+
+def skipped(quantities: list[str], reason: str, attempted: int) -> list[dict]:
+    """A case its benchmark skipped (asv's NotImplementedError, pytest.skip): one output per quantity."""
+    return [
+        {
+            "quantity": QUANTITIES[name][1],
+            "measurement": {"status": "skipped", "reason": "harness.skipped"},
+            "procedure": {"attempted_repetitions": attempted, "completed_repetitions": 0},
+            "info": {"message": reason},
+        }
+        for name in quantities
+    ]
+
+
 def translate(case: str, quantities: list[str], run: dict, attempted: int) -> list[dict]:
     """One case's native output to a measurement and procedure per quantity."""
     native = run["native"]
     benchmark = _benchmark(native, case)
     runs = _runs(native, benchmark) if benchmark else []
     measured = [(r, md) for r, md in runs if r.get("values")]
+    timing = case_timing(run, case)
     calibration = [
-        (r, md)
-        for r, md in runs
-        if not r.get("values") and ("calibrate_loops" in r["metadata"] or "recalibrate_loops" in r["metadata"])
+        (r, md) for r, md in runs if not r.get("values") and ("calibrate_loops" in md or "recalibrate_loops" in md)
     ]
     outputs = []
     for name in quantities:
@@ -537,6 +660,9 @@ def translate(case: str, quantities: list[str], run: dict, attempted: int) -> li
             measurement = {"status": "error", "reason": "harness.error" if failed else "harness.no-output"}
             if failed and run["stderr"].strip():
                 info["message"] = _failure_message(run["stderr"])
+        elif timing.error:
+            measurement = {"status": "error", "reason": "adapter.mapping-failed"}
+            info["message"] = timing.error
         elif units != {"second"}:
             measurement = {"status": "error", "reason": "adapter.mapping-failed"}
             info["message"] = f"unit {sorted(map(str, units))} is not 'second'; only wall-time is mapped"
@@ -646,4 +772,5 @@ def default_precision() -> dict:
         },
         "calibration": dict(DEFAULTS["calibration"]),
         "warmup": dict(DEFAULTS["warmup"]),
+        "gc": DEFAULTS["gc"],
     }

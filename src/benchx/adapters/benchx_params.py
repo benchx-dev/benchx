@@ -8,14 +8,24 @@ on `sys.path`, where a benchmark's own `import params` must not find it.
 A benchmark declares `params` (one list of values per parameter, or a single flat list)
 and `param_names`. One combination of values is one case, in `itertools.product` order,
 and a value is recorded as the string `stable_repr` gives, as asv does.
+
+The timing workers also use this file to select a meter and build `timed_loop`.
+Only a worker that selects a built-in meter needs its optional library.
 """
 
+import functools
+import gc
 import hashlib
 import inspect
 import itertools
 import re
 import textwrap
+import time
+import weakref
 from collections import Counter
+from types import SimpleNamespace
+
+_MISSING = object()
 
 
 def stable_repr(obj) -> str:
@@ -29,11 +39,187 @@ def stable_repr(obj) -> str:
     return text
 
 
-def source_version(func):
+def meter_declaration(sources):
+    """Return (fixed choice, selector) from the first declaring level, including an explicit meter = None."""
+    for source in sources:
+        fixed = getattr(source, "meter", _MISSING)
+        selector = getattr(source, "meter_for", _MISSING)
+        if selector is not _MISSING:
+            if fixed is not _MISSING:
+                raise ValueError("declare only one of meter and meter_for at the same level")
+            if not callable(selector):
+                raise TypeError("meter_for must be callable")
+            return None, selector
+        if fixed is not _MISSING:
+            return fixed, None
+    return None, None
+
+
+def meter_choice(sources, args):
+    """ASV and pyperf selectors receive the live parameters in declaration order."""
+    fixed, selector = meter_declaration(sources)
+    return fixed if selector is None else selector(*args)
+
+
+def _custom_meter(obj):
+    name = getattr(obj, "name", None)
+    if isinstance(obj, type) or not isinstance(name, str) or not name.strip():
+        raise TypeError("a meter must be an instance with a nonempty string name and a sync(value) method")
+    if name.startswith("bx:"):
+        raise ValueError(f"meter name {name!r} is reserved for benchx")
+    # pyperf strips these spaces and rejects newlines. Never record a different name.
+    if name != name.strip() or "\n" in name or "\r" in name:
+        raise ValueError("a meter name cannot contain newlines or leading or trailing whitespace")
+    sync = getattr(obj, "sync", None)
+    if not callable(sync):
+        raise TypeError(f"meter {name!r} needs a callable sync(value)")
+    try:
+        signature = inspect.signature(sync)
+    except (TypeError, ValueError):  # some extension methods have no signature
+        pass
+    else:
+        try:
+            signature.bind(None)
+        except TypeError as exc:
+            raise TypeError(f"meter {name!r} must accept sync(value): {exc}") from exc
+    return obj
+
+
+class _MeterRegistry:
+    """Custom meters for just this case in this worker."""
+
+    def __init__(self):
+        self.meters = {}
+
+    def register(self, obj):
+        name = _custom_meter(obj).name
+        if name in self.meters:
+            raise ValueError(f"duplicate meter name {name!r}")
+        self.meters[name] = obj
+
+
+def resolve_meter(choice, module=None):
+    """Resolve after setup, once per worker. The suite owns device placement."""
+    if choice is None:
+        return None
+    if not isinstance(choice, str):
+        return _custom_meter(choice)
+    try:
+        if choice == "bx:jax":
+            import jax
+
+            return SimpleNamespace(name=choice, sync=jax.block_until_ready)
+        if choice == "bx:cupy":
+            import cupy
+
+            stream = cupy.cuda.get_current_stream()
+            return SimpleNamespace(name=choice, sync=lambda value: stream.synchronize())
+        if choice == "bx:torch-cuda":
+            import torch
+
+            return SimpleNamespace(name=choice, sync=lambda value: torch.cuda.synchronize())
+    except ImportError as exc:
+        raise ImportError(f"cannot load meter {choice!r}: {exc}") from exc
+
+    if not choice.startswith("bx:"):
+        register = getattr(module, "benchx_register_meters", _MISSING)
+        if register is not _MISSING:
+            if not callable(register):
+                raise TypeError("benchx_register_meters must be callable")
+            registry = _MeterRegistry()
+            register(registry)
+            if choice in registry.meters:
+                return registry.meters[choice]
+    raise ValueError(f"unknown meter {choice!r}")
+
+
+def timing_metadata(meter, timer=time.perf_counter):
+    """Worker evidence for pyperf. Its own `timer` describes the host clock pyperf uses."""
+    clock = "perf_counter"
+    if timer is not time.perf_counter:
+        named = timer if getattr(timer, "__qualname__", None) else type(timer)
+        clock = f"{named.__module__}.{named.__qualname__}"
+    if meter is None:
+        return {"benchx_timer": clock, "benchx_synchronization": "none"}
+    return {"benchx_timer": clock, "benchx_synchronization": "per-call", "benchx_meter": meter.name}
+
+
+def timed_loop(func, args=(), timer=time.perf_counter, keep_gc=False, kwargs=None, *, meter=None):
+    """pyperf's `time_func(loops)` for `func(*args, **kwargs)`: one clock reading before and one after a
+    batch of calls, as pyperf's `bench_func` does, with the collector off while they run unless `keep_gc`.
+    What the last call returned is `run.last`, set once the clock has stopped: the loop stores nothing
+    at the other calls, so a very fast function reads no slower for it. The arguments are bound once with
+    `functools.partial`; a call without any is a plain call, which a `partial` would make slower.
+    Choose the loop here so calls without a meter pay nothing per iteration for synchronization."""
+    if args or kwargs:
+        func = functools.partial(func, *args, **(kwargs or {}))
+    if meter is not None:
+        return _synchronized_loop(func, timer, keep_gc, meter.sync)
+
+    def run(loops):
+        local_func, local_timer = func, timer  # fast locals, as in pyperf's loop
+        enabled = gc.isenabled()
+        if not keep_gc:
+            gc.disable()
+        try:
+            if loops != 1:
+                calls = range(loops - 1)  # made before the clock starts
+                start = local_timer()
+                for _ in calls:
+                    local_func()
+                value = local_func()
+            else:
+                start = local_timer()
+                value = local_func()
+            elapsed = local_timer() - start
+            run.last = value
+            return elapsed
+        finally:
+            if enabled:
+                gc.enable()
+
+    run.last = None  # until a batch has run
+    return run
+
+
+def _synchronized_loop(func, timer, keep_gc, sync):
+    """Wait for each result before the next call, including the last before stopping the clock."""
+
+    def run(loops):
+        local_func, local_timer, wait = func, timer, sync
+        enabled = gc.isenabled()
+        if not keep_gc:
+            gc.disable()
+        try:
+            if loops == 1:
+                start = local_timer()
+            else:
+                calls = range(loops - 1)
+                start = local_timer()
+                for _ in calls:
+                    wait(local_func())  # release each intermediate result as soon as the wait finishes
+            value = local_func()
+            wait(value)
+            elapsed = local_timer() - start
+            callback.last = value
+            return elapsed
+        finally:
+            if enabled:
+                gc.enable()
+
+    # Pedantic setup can create a fresh callback per call. A reference to run
+    # inside its closure would retain every bound array and result until cyclic GC.
+    callback = weakref.proxy(run)
+    run.last = None
+    return run
+
+
+def source_version(func, decorators=True):
     """The version of a benchmark function, as asv has it: an explicit `version` attribute (any value,
     kept as a string), else a SHA-256 of its source text, which is what asv_runner hashes for a plain
     function: the lines stripped of trailing whitespace, dedented. Comments and docstrings count. What the
-    function calls, its `params` and the library under test do not. None when the source cannot be read
+    function calls, its `params` and the library under test do not, nor, without `decorators`, the lines
+    before `def` (pytest's marks, such as a `parametrize` list). None when the source cannot be read
     (a built-in, code made by `exec`) and no version is declared."""
     declared = getattr(func, "version", None)
     if declared is not None:
@@ -42,6 +228,9 @@ def source_version(func):
         lines, _ = inspect.getsourcelines(func)
     except (OSError, TypeError):
         return None
+    if not decorators:
+        defined = itertools.dropwhile(lambda line: not line.lstrip().startswith(("def ", "async def ")), lines)
+        lines = list(defined) or lines  # a lambda has no `def`
     source = textwrap.dedent("\n".join(line.rstrip() for line in lines)).rstrip()
     return hashlib.sha256(source.encode("utf-8")).hexdigest()
 
