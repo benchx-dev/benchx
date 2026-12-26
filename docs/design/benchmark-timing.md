@@ -1,27 +1,31 @@
-# Benchmark timing and device synchronization
+# Benchmark timing, JIT warm-up, and device synchronization
 
-**Status** — Draft for review
+**Status** — Draft for review. The three Python adapters already support per-call
+waits. This draft proposes a `warmup_calls` attribute on meters, an optional
+`sync` callable, and a suite default for pyperf.
 
 **Companion documents** — [Benchmark result schema](benchmark-result-schema.md),
 [Harness adapter](harness-adapter.md),
-[Benchmark environments](benchmark-environments.md), [Runner](runner.md) and
+[Benchmark environments](benchmark-environments.md), [Runner](runner.md), and
 [Comparator](comparator.md)
 
 ## 1. Purpose and scope
 
-How long does a caller wait for a usable result? NumPy may finish before the Python
-call returns. JAX may return a handle while a device keeps working. Stopping at return
-can reward the implementation that leaves more work outstanding.
+**How long does a caller wait for a usable result?** NumPy may finish before
+the Python call returns. JAX may return an array while the device is still
+working. To measure serial latency, the [timing loop](#5-the-timing-loop)
+waits for each result before starting the next call or stopping the clock.
 
-In the [Array API user story](../user_stories/array-api-and-accelerators.md), one
-benchmark varies library, device, inputs and execution mode. For each combination,
-the author can choose a *meter* that waits for completion after every call, including
-the last. The function under test stays unchanged.
+The pyperf, ASV, and pytest-benchmark adapters share this loop. Pyperf reports
+**mean wall time per call** for each batch. By default, each worker makes
+one untimed call before its first batch, and timing ends at return. The
+untimed call can trigger just-in-time (JIT) compilation before calibration.
+The [meter](#6-meters-and-warm-up) specifies the count and any wait.
 
-Pyperf drives the shared loop in the pyperf, ASV and pytest-benchmark adapters.
-It measures **mean wall time per call**. With a meter, this is serial latency through
-the chosen wait. By default, timing ends at return, which measures completion only for
-synchronous work. Throughput and separate host and device measurements are unscheduled
+In the [Array API user story](../user_stories/array-api-and-accelerators.md),
+the same benchmark body works across libraries, devices, and execution modes.
+The suite chooses a meter for each case. Google Benchmark is outside this
+design. Throughput and separate host and device measurements are unscheduled
 extensions (§11).
 
 ## 2. Quantities and measurement boundaries
@@ -69,8 +73,9 @@ gives 4 ms and misses the first millisecond.
 | `gpu-time` | Elapsed time between two device events | An interval on a device timeline. Its coverage depends on the streams and dependencies between the events. It may include idle gaps. |
 | Time in the explicit wait | `ready - returned` | Remaining work visible at return plus the overhead of waiting. Work that finished before return does not contribute to this interval. |
 
-The diagram shows the boundaries for one call. When calls share setup, benchx can
-time the group with two clock reads and still wait after every call.
+The diagram shows the boundaries for one call. [CuPy's profiler](#41-cupy-records-two-timelines)
+reports the host and GPU intervals separately. When calls share setup, benchx
+can time the group with two clock reads and still wait after every call.
 
 Each observation averages a group of calls, so benchx records **`wall-time` in
 seconds**. The [result schema, Appendix A](benchmark-result-schema.md) uses `latency`
@@ -103,8 +108,8 @@ It waits between repetitions but stops its host clock before the wait.
 |---|---|---|
 | [CuPy 14.3.0](https://github.com/cupy/cupy/releases/tag/v14.3.0) · [`cupyx.profiler.benchmark`](https://github.com/cupy/cupy/blob/v14.3.0/cupyx/profiler/_time.py#L164-L234) | Host call through return and a separate event interval per device | Two per-call measurements. Neither directly gives caller latency through the wait or sustained throughput. |
 | [PyTorch 2.16.0](https://github.com/pytorch/pytorch/releases/tag/v2.16.0) · [`torch.utils.benchmark.Timer`](https://github.com/pytorch/pytorch/blob/v2.16.0/torch/utils/benchmark/utils/timer.py#L17-L20) | [Block duration](https://github.com/pytorch/pytorch/blob/v2.16.0/torch/utils/benchmark/utils/timer.py#L305-L381) including the final wait, [divided by the statement count](https://github.com/pytorch/pytorch/blob/v2.16.0/torch/utils/benchmark/utils/common.py#L105-L112) | Amortized cost when calls overlap. Its reciprocal gives throughput at that block size. |
-| [SciPy 1.18.1](https://github.com/scipy/scipy/releases/tag/v1.18.1) · [`XPBenchmark`](https://github.com/scipy/scipy/blob/v1.18.1/benchmarks/benchmarks/common.py#L160-L254) with [ASV Runner 0.3.2](https://github.com/airspeed-velocity/asv_runner/releases/tag/v0.3.2) | [Time per benchmark method](https://github.com/airspeed-velocity/asv_runner/blob/v0.3.2/asv_runner/benchmarks/time.py#L213-L246), including waits inside `self.func` | Mean serial latency when the method makes one synchronized call, including method overhead. |
-| Proposed benchx loop with a meter | Wall time through a wait after every call, divided by the call count | Mean serial latency even when one sample contains many calls. |
+| SciPy's [`XPBenchmark`][xpbenchmark] base class with [ASV Runner 0.3.2](https://github.com/airspeed-velocity/asv_runner/releases/tag/v0.3.2) | [Time per benchmark method](https://github.com/airspeed-velocity/asv_runner/blob/v0.3.2/asv_runner/benchmarks/time.py#L213-L246), including waits inside `self.func` | Mean serial latency when the method makes one synchronized call, including method overhead. |
+| [Benchx timing loop](#5-the-timing-loop) with a per-call wait | Wall time through the final wait, divided by the call count | Mean serial latency even when one sample contains many calls. |
 
 ### 4.1 CuPy records two timelines
 
@@ -141,116 +146,202 @@ block size can change how much work overlaps.
 With one call per block the result approximates synchronized latency. If the statement
 itself waits after every call, even a large block measures mean serial latency.
 
-### 4.3 SciPy puts completion inside the callable
+### 4.3 SciPy's `XPBenchmark` base class
 
-SciPy’s ASV base class `XPBenchmark` selects the namespace and device during setup.
-It can wrap `self.func`, which the benchmark author calls inside a timed method.
+During setup, [`XPBenchmark`][xpbenchmark] can wrap `self.func` to wait for
+the JAX result, the current CuPy stream, or the CUDA device for Torch.
+When it applies `jax.jit`, it sets `self.warmup` so the subclass can call
+`self.func` during setup. In the timed method, calling `self.func` includes
+the wait. Calling the underlying function directly bypasses it.
 
-| Case | What happens after the operation returns |
-|---|---|
-| NumPy or Torch on CPU | The original function returns normally. |
-| Torch on CUDA | The wrapper calls `torch.cuda.synchronize()`. |
-| JAX | The wrapper calls `jax.block_until_ready(result)`, including for a JIT-compiled function when enabled. |
-| CuPy | The wrapper waits on the current stream. |
-| Dask | The wrapper computes the result and returns the materialized value. |
+[xpbenchmark]: https://github.com/scipy/scipy/blob/e4e854eaa8f18d807cd3496028e257e36caa93cc/benchmarks/benchmarks/common.py#L22-L254
 
-With the default wall clock, ASV divides elapsed time by the number of method calls.
-Suppose each method calls the synchronized `self.func` once. In §3’s serial example,
-32 calls take 32 ms, giving **1 ms per call**. The wrapper and other timed method
-work count toward that time. The wait inside each call prevents overlap even when
-ASV groups many calls into a sample. Benchx with a meter uses the same boundary.
+## 5. The timing loop
 
-The subclass can prepare inputs with `self.synchronize` and warm the function during
-setup. Code that bypasses `self.func` also bypasses its wait. A suite using the
-wrappers should leave the benchx meter unset to avoid waiting twice. Replacing a
-result, as in the Dask example, belongs to the workload.
+Pyperf asks the worker to time `loops` calls to `foo()`, the benchmark with
+its arguments bound. Let `timer()` read the wall clock in seconds and
+`sync(value)` wait for the result to be ready. For a positive loop count,
+the synchronized path in `benchx_params.timed_loop` reduces to this code.
 
-## 5. Design principles
+```python
+def run(loops):
+    calls = range(loops - 1)
+    start = timer()
+    for _ in calls:
+        sync(foo())
+    value = foo()
+    sync(value)
+    elapsed = timer() - start
+    run.last = value
+    return elapsed
+```
 
-Resolve the meter once per case in each worker. Keep the wait inside the loop and the
-selection outside it. Preserve the target’s signature and return value. The default
-path adds no call or conditional per iteration. A failed wait invalidates the case.
+**The clock stops after the last wait.** Each call finishes before the next
+starts, as with the [`XPBenchmark` wrapper](#43-scipys-xpbenchmark-base-class).
+Waiting just once at the end would let calls overlap, as in
+[PyTorch's block timer](#42-pytorch-brackets-a-block).
 
-## 6. Meters
+The loop handles the last call separately so it can release intermediate
+results and let pytest return the final value without calling `foo` again.
+For `loops == 1`, only the last call runs. The sketch omits garbage collection
+handling and the single-call optimization.
 
-### 6.1 Interface and selection
+The worker binds `sync = meter.sync` and chooses the loop before starting
+the clock. When `sync is None`, the loop calls `foo()` without a wait.
+Even with warm-up enabled, this path adds no call or conditional per iteration.
 
-A meter exposes a stable, nonempty string `name` and a method `sync(value)` that waits
-for completion. The loop passes the target’s original result, including `None`, and
-ignores the method’s return value. A device or stream meter can ignore its argument.
+The [pyperf callback][pyperf] returns total seconds. With `inner_loops=1`,
+pyperf divides by `loops` once. Each retained batch gives one observation,
+including loop overhead and any waits. For example, 500 calls and their waits
+in 15 ms give one observation of 30 µs per call.
 
-| Choice | Example | Effect |
-|---|---|---|
-| No declaration or explicit `None` | `None` | Leave the timing loop unchanged. |
-| Registered name | `"bx:jax"` | Look up a meter by name in the worker. |
-| Meter object | `CuPyStreamMeter()` (§6.2) | Use the supplied instance. |
+[pyperf]: https://pyperf.readthedocs.io/en/stable/api.html#pyperf.Runner.bench_time_func
 
-All built-ins work by name alone. The suite places its arrays. The meter uses the
-library’s defaults and leaves placement unchanged.
+## 6. Meters and warm-up
 
-| Built-in meter | What each call waits for |
-|---|---|
-| [`bx:jax`][jax] | The returned array leaves, wherever JAX placed them. |
-| `bx:cupy` | Work on the current device’s current stream, captured when the worker resolves the meter. To include other streams, the captured stream must wait for them. |
-| [`bx:torch-cuda`][torch] | All streams on the current CUDA device, using `torch.cuda.synchronize()`. |
+A *meter* has a `warmup_calls` attribute that tells the worker how many
+untimed calls to make. Its optional `sync` callable waits for each result.
+
+**`warmup_calls` defaults to `1` for every case, with or without `sync`.**
+This includes benchmarks with no meter declaration and all predefined
+`bx:` meters. Set `warmup_calls=0` on a meter instance to skip the untimed call.
+
+```python
+bench_jax.meter = "bx:jax"
+```
+
+**Before timing**, each worker calls `bench_jax` once with the case's actual
+arguments and waits for the JAX result. The call and the wait finish before
+pyperf times its first batch, including in a calibration worker.
+
+**During timing**, the loop in §5 waits for every result, including the last.
+The worker never repeats the warm-up between batches.
+
+### 6.1 Selecting a meter
+
+Set `meter` for a fixed choice or define `meter_for` to choose for each case.
+Either can supply a registered name, a meter instance, or `None`. The
+proposed constructors let a suite override the count for one instance.
+The plain `Meter()` has `warmup_calls=1` and `sync=None`.
+
+| Declaration or selector result | Untimed calls | Wait after each untimed and timed call |
+|---|---:|---|
+| No declaration, `None`, or `Meter()` | 1 | None |
+| `"bx:jax"` or `JaxMeter()` | 1 | [`jax.block_until_ready(value)`][jax] waits for the array leaves of the result on their devices. |
+| `"bx:cupy"` or `CuPyMeter()` | 1 | Work on the current device's current stream, captured when the worker resolves the meter. Link other streams to it if their work must finish too. |
+| `"bx:torch-cuda"` or `TorchCudaMeter()` | 1 | [`torch.cuda.synchronize()`][torch] waits for all streams on the current CUDA device. |
+| `JaxMeter(warmup_calls=2)` | 2 | JAX result |
+| `TorchCudaMeter(warmup_calls=0)` | 0 | Current CUDA device |
+| `Meter(warmup_calls=2)` | 2 | None |
+| `Meter(warmup_calls=0)` | 0 | None |
 
 [jax]: https://docs.jax.dev/en/latest/_autosummary/jax.block_until_ready.html
-
 [torch]: https://docs.pytorch.org/docs/stable/generated/torch.cuda.synchronize.html
 
-**Naming configurable meters.** Benchx compares names as opaque strings. It does not
-store constructor options. Use distinct names for different scopes or mechanisms so
-history and warnings can distinguish them. Record resource changes separately.
+An explicit count always wins, including zero. For example, a function
+compiled with `torch.compile` on CPU may need two warm-up calls without a
+wait. An eager CUDA operation may need a wait with no warm-up.
 
-| Change | Meter name | Where the difference appears |
-|---|---|---|
-| Wait for one CUDA stream or the whole device | `lab:cuda-stream` and `lab:cuda-device` | `coordinates.protocol.meter` |
-| Apply the same device wait on GPU 0 or GPU 1 | `bx:torch-cuda` for both | `coordinates.resource_selection` (§9.5) |
+The worker uses the first level declaring either `meter` or `meter_for`
+(§6.3). Declaring both at that level is an error. A local `meter = None`
+or a selector returning `None` replaces any inherited meter with `Meter()`,
+so the worker makes one untimed call and adds no wait.
+
+Resolve the meter once per case and validate it before invoking the target.
+
+- `warmup_calls` must be a nonnegative integer. Reject booleans. Use `1`
+  if the attribute is absent.
+- `sync` must be callable with one result or be `None`. Treat an absent
+  `sync` as `None`.
+- A registered meter or a meter with a wait needs a stable, nonempty string
+  `name`. A plain meter without a wait needs no name.
+
+**Warm-up before the timing loop.** The first call may compile code for a
+particular shape, dtype, and device. For fixed arguments, the worker warms
+up the same bound `foo` that it will time. Here `meter` is the resolved
+instance with both defaults applied where needed.
+
+```python
+def prepare(foo, meter):
+    sync = meter.sync
+    for _ in range(meter.warmup_calls):
+        value = foo()
+        if sync is not None:
+            sync(value)
+        del value
+```
+
+The worker calls `prepare` once before `runner.bench_time_func`. It discards
+each result after any wait. Preparation produces no observations and never
+sets `run.last`. Pyperf's own warm-ups are timed batches (§7.2). Setting
+`--warmups 0` leaves `meter.warmup_calls` unchanged.
+
+Extra calls can mutate inputs, advance a random number generator, or populate
+caches. Set `warmup_calls=0` to skip preparation while keeping any wait.
+A fixed count cannot guarantee steady state, and zero cannot guarantee a
+cold start.
+
+**What the meter waits for.** Both loops pass the benchmark's original
+result, including `None`, to `sync` when present. They ignore its return
+value. Work that replaces a result, such as materializing a Dask array,
+belongs in the benchmark. A failed wait invalidates the case.
+
+The suite places the arrays and finishes preparing inputs before timing.
+Benchx adds no initial barrier, so the first wait can include unfinished setup
+work. If the function already waits (§4.3), `None` avoids a second wait.
+If setup also warms up the function, use `Meter(warmup_calls=0)`.
 
 ### 6.2 Custom meters
 
-**Custom registration example.** The proposed built-in `bx:cupy` needs no registration.
-Here a suite implements the same stream wait to illustrate how to register its own
-meter as `lab:cupy-stream`. Benchx reserves `bx:` for built-ins.
+Pass an instance directly or register it by name in the benchmark module.
+Benchx reserves `bx:` for built-ins. This example uses the same stream wait
+as `bx:cupy` and requests two warm-up calls.
 
 ```python
 class CuPyStreamMeter:
     name = "lab:cupy-stream"
 
-    def __init__(self):
+    def __init__(self, *, warmup_calls=1):
         import cupy
         self.stream = cupy.cuda.get_current_stream()
+        self.warmup_calls = warmup_calls
 
     def sync(self, value):
         self.stream.synchronize()
 
 
 def benchx_register_meters(registry):
-    registry.register(CuPyStreamMeter())
+    registry.register(CuPyStreamMeter(warmup_calls=2))
 ```
 
-To use this example, put the hook in the benchmark module and set
-`benchmark.meter = "lab:cupy-stream"` before the pytest call in §6.3. The worker calls the hook once
-to resolve the custom name in the case’s registry. Duplicate or unknown names fail
-before timing. Passing `CuPyStreamMeter()` directly bypasses registration.
+In a pytest test, set `benchmark.meter = "lab:cupy-stream"` before calling
+`benchmark(...)`. The worker calls the hook once to resolve the name in the
+case's registry. Duplicate or unknown names fail before warm-up. Built-ins
+and direct instances bypass registration.
+
+Existing custom meters with `name` and `sync(value)` can omit `warmup_calls`.
+The worker then applies the same default of one call. Set `warmup_calls = 0`
+to preserve their previous behavior.
+
+Benchx treats names as opaque strings and records the effective warm-up
+count separately. Other constructor options are private to the meter.
+Give different completion boundaries distinct names, such as `lab:cuda-stream`
+and `lab:cuda-device`. The same wait on GPU 0 and GPU 1 keeps the same name.
+Record the device in `coordinates.resource_selection` (§9.5).
 
 ### 6.3 Authoring a benchmark
 
-> **Return the result for a value-based wait.** With `bx:jax`, return the array or
-> collection whose completion matters. Discarding it can leave the benchmark timing
-> only dispatch even when the strategy says `per-call`. A device-wide wait can accept
-> `None`. Stress this distinction in author documentation.
+**Return the result for a value-based wait.** An ASV method that just evaluates
+`self.x @ self.y` passes `None` to the JAX meter. Use `return self.x @ self.y`
+so the meter can wait for the multiplication. Stream and device meters can
+ignore the result. The same rules apply to untimed calls.
 
-| Body of an ASV `time_matmul` method | What the JAX meter receives |
-|---|---|
-| `self.x @ self.y` | `None`. The method discarded the result, so the meter has no handle for the multiplication. |
-| `return self.x @ self.y` | The array whose readiness the meter can await. |
+The pyperf and ASV examples share the mapping `meters` and a table of ready
+arrays `inputs[lib, n]`. Both NumPy and JAX get one untimed call by default.
+Only JAX needs an explicit wait (§9.4).
 
-The pyperf and ASV examples share a suite-defined mapping and a table of ready arrays
-`inputs[lib, n]`. The suite chooses the parameter names.
-
-**pyperf.** Set `bench_square.meter` for a fixed choice. For a choice that varies by
-case, `meter_for` receives the benchmark’s positional parameters.
+**pyperf.** The worker checks the function before the proposed module default
+(§6.4). A selector receives the live positional parameters in declaration order.
 
 ```python
 meters = {"numpy": None, "jax.numpy": "bx:jax"}
@@ -280,30 +371,22 @@ class Square:
         return self.x * self.x
 ```
 
-After initial setup, use the first declaration on the timed method, instance or
-module, in that order. At one level choose either `meter` or `meter_for`. Explicit
-`None` disables an inherited meter. A bound `meter_for` can use prepared state.
-It receives only the declared parameters. Cached setup data goes to the benchmark.
+After initial setup, search the timed method, instance, and module in that order.
+A bound `meter_for` can use prepared state. It receives only the declared
+parameters. Cached setup data goes to the benchmark.
 
-**pytest-benchmark.** A suite may use different parameter names for the same
-operation. The target arguments become available when the test calls
-`benchmark(fn, *args, **kwargs)`. Select from those values once per worker,
-before constructing the timing callback. Never call the target to discover a meter.
+**pytest-benchmark.** When the test calls `benchmark(fn, *args, **kwargs)`,
+check attributes set on `benchmark` first, then the object returned by the
+`benchx_meter_defaults` fixture. The adapter supplies an empty default that
+the suite can override in `conftest.py`.
 
-The adapter supplies an empty `benchx_meter_defaults` fixture. The suite can
-override it in `conftest.py`. Search two levels in order.
+The selector `meter_for(args, kwargs)` receives the positional tuple and
+keyword dictionary. Never invoke the target to discover a meter. Pass all
+keywords through unchanged, even `meter`, `meter_for`, and `warmup_calls`.
 
-1. Attributes explicitly assigned on `benchmark` by the test or its fixtures.
-2. Attributes of the object returned by `benchx_meter_defaults`.
-
-Stop at the first level declaring `meter` or `meter_for`. Both at that level
-are an error. Explicit `meter = None` suppresses a suite selector. A callable
-`meter_for(args, kwargs)` receives the positional tuple and keyword dictionary,
-including any target keywords named `meter` or `meter_for`. Its result is final,
-including `None`. Without a declaration the worker uses ordinary timing.
-
-For example, a suite using array-api-compat can select by device for Torch
-inputs. The suite owns this dependency and keeps the selected CUDA device current.
+For example, a suite using array-api-compat can warm up once on either
+Torch device and wait only on CUDA. The suite owns this dependency and
+keeps the selected CUDA device current.
 
 ```python
 from types import SimpleNamespace
@@ -330,89 +413,177 @@ def benchx_meter_defaults():
     return SimpleNamespace(meter_for=torch_meter)
 ```
 
-Alternatively, the [array fixture](../benchx.md#timing-asynchronous-work)
-provided by `benchx.pytest` recognizes direct inputs from already loaded
-libraries without an array dependency. Both approaches leave placement to
-the test. A scalar-only GPU generator or work on another stream may require
-an explicit override.
+The [array fixture](../benchx.md#timing-asynchronous-work) in `benchx.pytest`
+recognizes direct inputs from already loaded libraries without an array
+dependency. It selects `None` for NumPy and CPU Torch and a predefined meter
+for JAX, CuPy, and CUDA Torch. All get one untimed call. Both approaches
+leave placement to the test. A scalar-only GPU generator or work on another
+stream may require an explicit override.
 
-The first use freezes both attributes. With `pedantic`, select from fixed
-arguments before setup. If setup is present without fixed inputs, a selector
-would see no data. Require a fixed choice (including `None`) in that case.
-This avoids extra setup calls and changing meters between iterations.
+The first use freezes `benchmark.meter` and `benchmark.meter_for`. With
+`pedantic`, select from fixed arguments before setup. If setup is present
+without fixed inputs, a selector would see no data. Require a fixed choice
+(including `None`) in that case. This avoids extra setup calls and changing
+meters between iterations.
 
-## 7. Timing semantics
+### 6.4 One declaration for three adapters
 
-### 7.1 The shared loop
-
-After binding arguments, the worker derives the strategy from the resolved meter.
-No meter means `none`. Every selected meter means `per-call`. Calibration, warmup
-and measurement all use the same wait placement.
-
-For positive `loops`, the synchronized path reduces to this code, omitting GC handling
-and the single-call optimization.
+A distance benchmark varies `backend` and `size`. This suite chooses two
+warm-up calls for every backend. Define the selector once in `meters.py`
+and return a configured instance for each case.
 
 ```python
-sync = meter.sync
-
-def run(loops):
-    calls = range(loops - 1)
-    start = timer()
-    for _ in calls:
-        sync(foo())
-    value = foo()
-    sync(value)
-    elapsed = timer() - start
-    run.last = value
-    return elapsed
+def cdist_meter(backend, size):
+    meter_class = {
+        "numpy": Meter,
+        "torch:cpu": Meter,
+        "torch:cuda": TorchCudaMeter,
+        "jax.numpy:cpu": JaxMeter,
+        "jax.numpy:cuda": JaxMeter,
+        "cupy": CuPyMeter,
+    }[backend]
+    return meter_class(warmup_calls=2)
 ```
 
-Even with `loops == 1`, the final wait precedes the closing clock read. Intermediate
-results can be released after each wait. Saving the final value lets pytest return it
-without another invocation. With per-call setup and teardown, time each call and wait
-together, then tear down. Sum only the timed intervals.
+| Adapter | Suite declaration |
+|---|---|
+| ASV | Use `from meters import cdist_meter as meter_for` at module level. |
+| pyperf | Set `benchx_meter_defaults = SimpleNamespace(meter_for=cdist_meter)` at module level. |
+| pytest-benchmark | Have the `benchx_meter_defaults(backend, size)` fixture return `SimpleNamespace(meter=cdist_meter(backend, size))`. |
+
+Import `SimpleNamespace` from `types`. The pytest fixture uses the case
+parameters to make a fixed choice. The test gets the final measured result.
+
+```python
+distances = benchmark(fn, a, b, xp)
+```
+
+## 7. Setup, clocks, and calibration
+
+### 7.1 Setup and teardown
+
+The adapter resolves the meter once per case in each worker. Keep the same
+meter through warm-up, calibration, and measurement in that worker.
+Use the same argument binding rules, shapes, dtypes, device, and execution
+context for preparation and timing. If setup replaces a handle, the meter
+must use the active handle when it waits.
+
+| Adapter | Scope of the untimed calls |
+|---|---|
+| pyperf | Select the parameter combination. Use the same bound call for preparation and timing. |
+| ASV, `setup_scope="call"` (default) | Reuse the initial setup for the first call. Tear down and set up again between calls. |
+| ASV, `setup_scope="sample"` | Treat all warm-up calls as one untimed sample sharing the initial setup. |
+| pytest-benchmark | Resolve in `Fixture._start`. With `pedantic` hooks, run setup, call, wait if selected, and tear down for each untimed call. |
+
+Finish the wait before releasing the result and leaving its setup scope.
+On failure, clean up and propagate the error or skip before recording any
+values. With per-call setup, time each measured call and wait together, then
+tear down. Sum only the timed intervals.
+
+For ASV with setup hooks, give the first timed batch fresh state after a
+positive warm-up count. With zero, the initial setup serves the first timed
+call. Never repeat `setup_cache` for warm-up.
+
+For pytest's pedantic mode, finish preparation before the outer calibration
+clock starts. That clock includes setup and teardown to bound calibration
+cost. Retained values exclude both.
+
+The meter supplies `warmup_calls`. If the work order leaves pyperf warm-up
+unspecified, the ASV adapter discards one batch unless `warmup_time = 0`.
+The pytest-benchmark adapter continues to ignore `warmup_rounds`. Neither
+setting changes the meter's count.
 
 ### 7.2 Clock and calibration
 
-**ASV timers.** Use the author’s timer, defaulting to `time.perf_counter`. Benchx
-accepts the same timers with or without a meter. It records the actual timer in
-`protocol.timer`, using `perf_counter` for the default and a module-qualified name
-for a custom callable.
+**Clock.** Use `time.perf_counter` by default. For ASV, use the author's
+timer with or without a wait. Record `perf_counter` or the custom callable's
+module-qualified name in `protocol.timer`. The author must supply elapsed
+wall time in seconds. A CPU clock can miss time spent waiting.
 
-The author is responsible for choosing a clock that measures elapsed wall time in
-seconds. A CPU clock can omit time spent waiting even when the wait runs inside the
-timed interval.
+**Calibration.** With adaptive loops, pyperf first runs a separate worker
+to find a batch size that meets the minimum duration. A slow compilation can
+affect that choice before any measurement worker starts. The compiled code
+may also be local to that process. Prepare each calibration, recalibration,
+and measurement worker independently, even with a fixed loop count. Discovery,
+collection, and the pyperf manager never warm the target.
 
-The [pyperf callback][pyperf] returns total seconds. Pyperf can increase `loops` until
-the sample is long enough. With `inner_loops=1`, it reports `elapsed / loops` once per
-measured sample. Increasing the loop count preserves the selected strategy. The adapter
-uses the normalized value directly.
+**What pyperf discards.** Pyperf's [own warm-ups][warmups] are **timed
+batches** in each measurement worker. Pyperf saves each as
+`[loops, seconds_per_call]` in `runs[].warmups`. Only the subsequent
+`runs[].values` enter the statistics and become benchx observations. The
+calibration run also stores its trials under `warmups` and has no retained
+values.
 
-[pyperf]: https://pyperf.readthedocs.io/en/stable/api.html#pyperf.Runner.bench_time_func
+[warmups]: https://pyperf.readthedocs.io/en/stable/run_benchmark.html#runs-values-warmups-outer-and-inner-loops
 
-The observation includes the cost of the Python loop and any explicit wait. The suite
-completes outstanding input preparation before timing. Otherwise the first wait can
-include setup work. Benchx adds no implicit device-wide barrier at the start of a sample.
+Suppose each call takes 1 ms and the first spends an extra 50 ms filling a
+cache. With `warmup_calls=0`, the first timed batch of 100 calls averages
+1.5 ms per call. Discarding that value leaves the cache full. Subsequent
+batches average 1 ms per call. With the default `warmup_calls=1`, the
+untimed call fills the cache and even the first timed batch averages 1 ms.
+
+**Fixed-loop example.** Take one measurement worker with `"bx:jax"` and
+`--loops 100 --warmups 1 --values 3`. All timed batches use the same
+loop (§5), with a wait after every call.
+
+| Phase | Calls | Clock | Result |
+|---|---:|---|---|
+| Benchx preparation | 1 | Off | No values |
+| Pyperf warm-up | 1 × 100 | On | One discarded value |
+| Measurement | 3 × 100 | On | Three observations, each a mean over 100 calls |
+
+The worker calls the target 401 times and waits 401 times. With no meter
+declaration it still calls the target 401 times, with no explicit waits.
+Only the last 300 calls contribute to the observations.
+
+Setting `--warmups 0` removes the middle batch. Setting `warmup_calls=0`
+removes the untimed call. The JAX worker still waits after every remaining call.
 
 ## 8. Result contract
 
 ### 8.1 What one result records
 
-For each successful attempt, record the actual clock and derived frequency in
-`coordinates.protocol`. Include the resolved meter name for `per-call` and omit it for
-`none`. Workers contributing to one result must agree on these fields. A disagreement
-is a mapping error. A failure before selection gives no evidence of `none`.
+Each worker reports `benchx_timer`, `benchx_synchronization`, and the proposed
+`benchx_warmup_calls` in pyperf metadata. Report the meter's effective count,
+including defaults and explicit zeros. Include `benchx_meter` only for
+`per-call`. Workers contributing observations to one result must agree on
+the clock, frequency, meter name, and count. Missing or invalid required
+metadata under the new mapping, or disagreement between workers, is an
+`adapter.mapping-failed` error. A failure before selection gives no
+evidence of `none` or zero calls.
 
+Record the timer, synchronization, and warm-up settings in
+`coordinates.protocol`. Keep the two warm-up settings and the observed count
+distinct.
+
+| Field | What it counts | Example in §7.2 |
+|---|---|---:|
+| `coordinates.protocol.warmup_calls` | Untimed target calls per worker. Record the default of one and all other positive counts. Omit at zero. | 1 |
+| `coordinates.protocol.warmup.n_warmup` | Pyperf values to discard per measurement worker in count mode. An explicit `precision.warmup.n_warmup` overrides the adapter default. | 1 |
+| `procedure.warmups_performed` | Pyperf warm-up values actually discarded, summed over workers with retained values. Exclude calibration runs and untimed calls. | 1 |
+
+Record the number of loop calibration runs, if any, in `procedure.calibration_runs`.
 See the [result schema](benchmark-result-schema.md) §4.2 and Appendix B for placement
 and the [adapter guide](harness-adapter.md) §§4.4 and 6.8 for worker groups.
 
-A Torch CUDA case using the default clock records the following protocol fragment.
+This protocol fragment describes the Torch CUDA case in §6.4.
 
 ```json
 {
   "timer": "perf_counter",
   "synchronization": "per-call",
-  "meter": "bx:torch-cuda"
+  "meter": "bx:torch-cuda",
+  "warmup_calls": 2
+}
+```
+
+The corresponding Torch CPU case still warms up.
+
+```json
+{
+  "timer": "perf_counter",
+  "synchronization": "none",
+  "warmup_calls": 2
 }
 ```
 
@@ -427,29 +598,40 @@ an open JSON object. No new top-level field or storage column is needed.
 | **What must be complete?** | Scope | The returned array leaves, work on one stream, work on a selected device | The meter defines the completion boundary. This proposal adds no separate scope field. |
 | **How do we wait?** | Mechanism | `jax.block_until_ready(value)`, waiting for a recorded CUDA event, `torch.cuda.synchronize()` | The meter implements the wait. The adapter records the meter’s stable name in `coordinates.protocol.meter`. |
 
-The frequency describes waits added by the harness. A self-synchronizing `XPBenchmark`
-wrapper with no meter records `none`. The three adapters emit only `none` and `per-call`.
-Other producers can report `per-batch` for a wait after a group of calls.
+The frequency describes waits added by the harness. The three adapters record
+`per-call` when `meter.sync is not None`. With `sync=None`, record `none`
+and omit `protocol.meter`, even if the meter requests warm-up calls or the
+benchmark itself waits (§4.3). Other producers can report `per-batch` for a
+wait after a group of calls.
 
 ### 8.3 Existing and imported results
 
-Version the adapter mappings. Interpret missing frequency as `none` only when the
-producer and mapping version establish that the harness added no wait. A missing meter
-name alone proves nothing about frequency. Earlier `stream` and `device` values describe
-scope. Unless the producer documents a mapping, such values and other unknown frequencies
-retain exact-match semantics. Stored results remain immutable.
+Version the adapter mappings. The new default adds `warmup_calls=1` even
+when the suite declares no meter. This starts a new series relative to
+older results without that field. Never apply the new default retroactively.
+An explicit zero preserves the previous protocol by omitting the field.
+Absence says nothing about calls a suite may have made in its own setup.
+
+Interpret missing frequency as `none` only when the producer and mapping version
+establish that the harness added no wait. A missing meter name alone proves
+nothing about frequency. Earlier `stream` and `device` values describe scope.
+Unless the producer documents a mapping, such values and other unknown
+frequencies retain exact-match semantics. Stored results remain immutable.
 
 ## 9. Comparison semantics
 
 ### 9.1 Two projections of the same results
 
 The [result schema §5.5](benchmark-result-schema.md) defines the projection roles.
-Default history matches frequency, meter name and resource selection. Changing any
-one starts a new series. History and explicit selectors still require the same series.
+Default history matches the warm-up count, frequency, meter name, and resource
+selection. Changing any one starts a new series. History and explicit selectors
+still require the same series.
 
-The `variants`, `revisions` and `environments` projections ignore those three fields
-when grouping candidates. Keep the values for the guard (§9.2) and warnings (§9.3).
-Other checks, including clock and benchmark version, still apply.
+The `variants`, `revisions`, and `environments` projections ignore frequency, meter
+name, and resource selection when grouping candidates. Keep these values for the
+guard (§9.2) and warnings (§9.3). **The warm-up count still has to match.**
+Different counts among successful attempts fail `sides-agree` for that unit,
+even when the meters are compatible. Clock and benchmark version checks still apply.
 
 ### 9.2 The eligibility guard
 
@@ -468,9 +650,10 @@ warnings. Both preserve the verdict and `local_only`. See [comparator §5](compa
 
 ### 9.4 Worked example · NumPy and JAX
 
-In the pyperf example in §6.3, the suite prepares and warms up the arrays outside
-the timed work. Varying `lib` gives one comparison unit per size. For `n = 4096`,
-consider two sample totals.
+In §6.3, `None` for NumPy and `"bx:jax"` for JAX both give one untimed
+call per worker. Only JAX waits explicitly. Setting `warmup_calls=0` on
+just one side would fail `sides-agree`. Varying `lib` gives one comparison
+unit per size. For `n = 4096`, consider two sample totals.
 
 | Side | Timed work per call | Total / calls | Observation | Strategy | Meter name |
 |---|---|---|---|---|---|
@@ -494,6 +677,7 @@ comparison varies `device`.
 | `coordinates.resource_selection` | `{"gpu_index": 0}` | `{"gpu_index": 1}` |
 | `protocol.synchronization` | `per-call` | `per-call` |
 | `protocol.meter` | `bx:torch-cuda` | `bx:torch-cuda` |
+| `protocol.warmup_calls` | `1` | `1` |
 
 The workload parameter defines the sides. Resource metadata alone cannot do that,
 but it preserves separate histories. With one meter there is only a device warning.
@@ -507,10 +691,10 @@ The same warning applies when a card change could confound a revision comparison
 
 | Owner | Responsibility |
 |---|---|
-| Benchmark author | Choose the workload and meter, prepare inputs and establish the desired warmup state |
-| Meter | Wait for the chosen result, stream or device |
-| Shared timing loop | Place each wait and read the elapsed-time clock |
-| Adapter | Resolve the case’s choice in the worker, translate observations and record both frequency and meter name in protocol |
+| Benchmark author | Choose the workload, prepare inputs, and select a meter for each case |
+| Meter | Specify `warmup_calls` and supply an optional `sync` callable |
+| Shared worker code | Run the meter's untimed calls once per case in each worker, place each wait, and read the clock around timed work |
+| Adapter | Bind the target, manage setup and cleanup, resolve the meter, translate observations, and record the timing protocol |
 | Runner | Verify requested hardware and constrain which devices the launched process can see |
 | Comparator | Group candidates by run-profile projection, enforce the frequency guard, warn about meter and resource differences and explain any refusal |
 
@@ -518,9 +702,11 @@ The same warning applies when a card change could confound a revision comparison
 
 | Decision | Consequence |
 |---|---|
+| Make `warmup_calls` a meter attribute (§6.1) | Every case defaults to one untimed call per worker, with or without a wait. A suite can override the count per instance, including setting it to zero. |
+| Match `warmup_calls` as a protocol field (§9.1) | Comparisons require equal preparation counts even when the backends need different waits. |
 | Put the resolved meter name in protocol (§8) | Changing the wait can start a new historical series even when its frequency stays the same. |
 | Change the run projections together with the eligibility guard (§9) | Allow comparisons across meters and selected devices with prominent warnings. Always refuse `per-call` against `per-batch`. |
-| Record the actual ASV timer (§7.2) | Trust the author to supply elapsed seconds. The adapter currently reports `perf_counter` even for custom clocks. |
+| Record the actual ASV timer (§7.2) | Trust the author to supply elapsed seconds, including for custom clocks. |
 | Keep waits in the harness (§10) | Track the proposed retirement of the runner’s `accel.sync` check in the consistency sweep (§10.1). |
 
 ### 10.1 Follow-ups for the design-document consistency sweep
@@ -533,9 +719,10 @@ part of the timing design (§7.2).
    differ. Visibility alone cannot establish which device a case used.
 2. **CuPy clocks (adapter §6.3).** Map `cpu_times` to host wall time through return.
    Distinguish it from process CPU time and the device interval in `gpu_times`.
-3. **pyperf workers (adapter §6.8).** Version the mapping for frequency and meter name.
-   Require workers contributing to one result to agree on both fields. Document how
-   to read older results with missing fields (§8.3).
+3. **pyperf workers (adapter §6.8).** Document worker agreement, version the mapping
+   for timing fields including `warmup_calls`, and explain how to read older
+   results (§8). Add the count to the result schema's Appendix B alongside
+   `protocol.warmup`.
 4. **Policy vocabulary.** In the [runner schema](runner-schema.md) §§4.1–4.2, review
    retiring `accel.sync` while retaining `gpu.device` for visibility. Never infer a
    frequency from `events` or `device-sync`. An unsupported enforcement request fails
@@ -575,8 +762,9 @@ record batch size alongside `per-batch`. This proposal exposes no batch setting.
 ### 11.2 Separate host and device measurements
 
 CuPy-style measurements need a host clock at return and events on each device.
-Overwriting `run.host_time` and `run.gpu_time` during calibration, warmup and measurement
-retains only the last values and loses their pairing with the measured samples.
+Overwriting `run.host_time` and `run.gpu_time` during calibration, pyperf warm-up,
+and measurement retains only the last values and loses their pairing with the
+measured samples.
 
 Preserve one observation per retained sample and quantity with matching worker groups
 and ordinals. Under [result schema §§4.5 and 5.3](benchmark-result-schema.md), sibling
