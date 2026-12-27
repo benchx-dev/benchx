@@ -19,8 +19,9 @@ waits for each result before starting the next call or stopping the clock.
 The pyperf, ASV, and pytest-benchmark adapters share this loop. Pyperf reports
 **mean wall time per call** for each batch. By default, each worker makes
 one untimed call before its first batch, and timing ends at return. The
-untimed call can trigger just-in-time (JIT) compilation before calibration.
-The [meter](#6-meters-and-warm-up) specifies the count and any wait.
+[warm-up](#52-untimed-warm-up) can trigger just-in-time (JIT) compilation
+before calibration. The [meter](#6-the-meter-contract) specifies the count
+and any wait.
 
 In the [Array API user story](../user_stories/array-api-and-accelerators.md),
 the same benchmark body works across libraries, devices, and execution modes.
@@ -192,10 +193,25 @@ the wait and give 3 ms.
 
 ## 5. The timing loop
 
-Pyperf asks the worker to time `loops` calls to `foo()`, the benchmark with
-its arguments bound. Let `timer()` read the wall clock in seconds and
-`sync(value)` wait for the result to be ready. For a positive loop count,
-the synchronized path in `benchx_params.timed_loop` reduces to this code.
+Pyperf asks a worker to time a batch of `loops` calls to `foo()`, the
+benchmark with its arguments bound. The worker binds `sync = meter.sync`
+and chooses the loop before starting the clock.
+
+### 5.1 Timing a batch
+
+**Benchx uses per-call synchronization** (`per-call`) when the
+[meter](#6-the-meter-contract) supplies `sync`. The worker waits for each
+result before starting the next call or stopping the clock, as with the
+[`XPBenchmark` wrapper](#43-scipys-xpbenchmark-base-class).
+
+With **per-batch synchronization** (`per-batch`), a harness submits all
+calls first, then waits once for all their results before stopping the
+clock. Calls can overlap, as in [PyTorch's block timer](#42-pytorch-brackets-a-block).
+Benchx has no per-batch mode. See [§11.1](#111-fixed-batch-throughput)
+for the proposed throughput extension.
+
+For `loops > 0`, the per-call path in `benchx_params.timed_loop`
+reduces to the following code. `timer()` reads the wall clock in seconds.
 
 ```python
 def run(loops):
@@ -210,53 +226,108 @@ def run(loops):
     return elapsed
 ```
 
-**The clock stops after the last wait.** Each call finishes before the next
-starts, as with the [`XPBenchmark` wrapper](#43-scipys-xpbenchmark-base-class).
-Waiting just once at the end would let calls overlap, as in
-[PyTorch's block timer](#42-pytorch-brackets-a-block).
-
 The loop handles the last call separately so it can release intermediate
 results and let pytest return the final value without calling `foo` again.
-For `loops == 1`, only the last call runs. The sketch omits garbage collection
-handling and the single-call optimization.
+For `loops == 1`, only the last call runs. The sketch omits garbage
+collection handling and the single-call optimization.
 
-The worker binds `sync = meter.sync` and chooses the loop before starting
-the clock. When `sync is None`, the loop calls `foo()` without a wait.
-Even with warm-up enabled, this path adds no call or conditional per iteration.
+With `sync=None`, benchx adds **no wait** (`none`), even if `foo()` itself
+waits. This loop calls `foo()` directly, with no extra call or conditional
+per iteration.
 
 The [pyperf callback][pyperf] returns total seconds. With `inner_loops=1`,
 pyperf divides by `loops` once. Each retained batch gives one observation,
-including loop overhead and any waits. For example, 500 calls and their waits
-in 15 ms give one observation of 30 µs per call.
+including loop overhead and any waits. For the two calls in
+[§3](#3-latency-and-throughput), the per-call waits give a mean serial
+latency of **5 ms** (10 ms / 2). A single wait at the end would give an
+amortized cost of **4.5 ms** per call (9 ms / 2).
 
 [pyperf]: https://pyperf.readthedocs.io/en/stable/api.html#pyperf.Runner.bench_time_func
 
-## 6. Meters and warm-up
+### 5.2 Untimed warm-up
 
-A *meter* has a `warmup_calls` attribute that tells the worker how many
-untimed calls to make. Its optional `sync` callable waits for each result.
+In this proposal, **the benchx adapter calls `prepare` once per case in
+each pyperf worker**, including calibration workers. The pyperf manager
+starts the workers and never calls `prepare`.
 
-**`warmup_calls` defaults to `1` for every case, with or without `sync`.**
-This includes benchmarks with no meter declaration and all predefined
-`bx:` meters. Set `warmup_calls=0` on a meter instance to skip the untimed call.
+For fixed arguments, the adapter binds `foo` and resolves the meter, then
+runs these lines in the worker. Here `runner` is a `pyperf.Runner`.
+
+```python
+prepare(foo, meter)
+run = benchx_params.timed_loop(foo, meter=meter)
+runner.bench_time_func(case, run)
+```
+
+Pyperf calls [`run(loops)`](#51-timing-a-batch) for each timed batch.
+The adapter never repeats `prepare` between batches. For ASV and pytest
+benchmarks with setup hooks, the adapter also manages
+[setup and teardown](#71-setup-and-teardown) around the untimed calls.
+
+The shared `prepare` helper makes `meter.warmup_calls` untimed calls to
+the same `foo` the worker will time. The first call may compile code for
+a particular shape, dtype, and device. **The default is one untimed call,
+with or without a wait.**
+
+```python
+def prepare(foo, meter):
+    sync = meter.sync
+    for _ in range(meter.warmup_calls):
+        value = foo()
+        if sync is not None:
+            sync(value)
+        del value
+```
+
+`prepare` discards each result after any wait. It produces no observations
+and never sets `run.last`. Pyperf [times its own warm-up batches](#72-clock-and-calibration)
+and excludes them from the statistics. Setting `--warmups 0` leaves
+`meter.warmup_calls` unchanged.
+
+Extra calls can mutate inputs, advance a random number generator, or populate
+caches. Set `warmup_calls=0` to skip preparation while keeping any wait.
+A fixed count cannot guarantee steady state, and zero cannot guarantee a
+cold start.
+
+## 6. The `Meter` contract
+
+A meter sets the warm-up count and optionally supplies a function to wait
+for one result. The [timing loop](#51-timing-a-batch) decides when to wait.
+Each worker resolves and validates the meter once per case before calling
+the benchmark. It applies the defaults below for omitted attributes.
+
+| Meter attribute and default | Contract |
+|---|---|
+| `warmup_calls = 1` | Untimed calls per worker. A nonnegative integer, excluding booleans. |
+| `sync = None` | Either `None` or a callable `sync(value)` that waits for one result. |
+| `name` | Stable, nonempty string required for registered meters and meters with a wait. |
+
+Both the untimed and timed loops pass the original result, including
+`None`, to `sync` when present. They ignore its return value. A failed
+wait invalidates the case. Work that replaces a result, such as
+materializing a Dask array, belongs in the benchmark.
+
+The suite places the arrays and finishes preparing inputs before timing.
+Benchx adds no initial barrier, so the first wait can include unfinished
+setup work. If the function already waits (§4.3), `sync=None` avoids a
+second wait. If setup also warms up the function, use `Meter(warmup_calls=0)`.
+
+### 6.1 Selecting a meter
+
+Set `meter` for a fixed choice or define `meter_for` to choose for each
+case. Either can supply a registered name, a meter instance, or `None`.
 
 ```python
 bench_jax.meter = "bx:jax"
 ```
 
-**Before timing**, each worker calls `bench_jax` once with the case's actual
-arguments and waits for the JAX result. The call and the wait finish before
-pyperf times its first batch, including in a calibration worker.
+With this declaration, each worker calls `bench_jax` once with the case's
+actual arguments and waits for the JAX result before timing. It then
+waits after each timed call, including the last.
 
-**During timing**, the loop in §5 waits for every result, including the last.
-The worker never repeats the warm-up between batches.
-
-### 6.1 Selecting a meter
-
-Set `meter` for a fixed choice or define `meter_for` to choose for each case.
-Either can supply a registered name, a meter instance, or `None`. The
-proposed constructors let a suite override the count for one instance.
-The plain `Meter()` has `warmup_calls=1` and `sync=None`.
+The plain `Meter()` has `warmup_calls=1` and `sync=None`. All predefined
+`bx:` meters use the same warm-up count. The proposed constructors let
+a suite override the count for one instance.
 
 | Declaration or selector result | Untimed calls | Wait after each untimed and timed call |
 |---|---:|---|
@@ -280,50 +351,6 @@ The worker uses the first level declaring either `meter` or `meter_for`
 (§6.3). Declaring both at that level is an error. A local `meter = None`
 or a selector returning `None` replaces any inherited meter with `Meter()`,
 so the worker makes one untimed call and adds no wait.
-
-Resolve the meter once per case and validate it before invoking the target.
-
-- `warmup_calls` must be a nonnegative integer. Reject booleans. Use `1`
-  if the attribute is absent.
-- `sync` must be callable with one result or be `None`. Treat an absent
-  `sync` as `None`.
-- A registered meter or a meter with a wait needs a stable, nonempty string
-  `name`. A plain meter without a wait needs no name.
-
-**Warm-up before the timing loop.** The first call may compile code for a
-particular shape, dtype, and device. For fixed arguments, the worker warms
-up the same bound `foo` that it will time. Here `meter` is the resolved
-instance with both defaults applied where needed.
-
-```python
-def prepare(foo, meter):
-    sync = meter.sync
-    for _ in range(meter.warmup_calls):
-        value = foo()
-        if sync is not None:
-            sync(value)
-        del value
-```
-
-The worker calls `prepare` once before `runner.bench_time_func`. It discards
-each result after any wait. Preparation produces no observations and never
-sets `run.last`. Pyperf's own warm-ups are timed batches (§7.2). Setting
-`--warmups 0` leaves `meter.warmup_calls` unchanged.
-
-Extra calls can mutate inputs, advance a random number generator, or populate
-caches. Set `warmup_calls=0` to skip preparation while keeping any wait.
-A fixed count cannot guarantee steady state, and zero cannot guarantee a
-cold start.
-
-**What the meter waits for.** Both loops pass the benchmark's original
-result, including `None`, to `sync` when present. They ignore its return
-value. Work that replaces a result, such as materializing a Dask array,
-belongs in the benchmark. A failed wait invalidates the case.
-
-The suite places the arrays and finishes preparing inputs before timing.
-Benchx adds no initial barrier, so the first wait can include unfinished setup
-work. If the function already waits (§4.3), `None` avoids a second wait.
-If setup also warms up the function, use `Meter(warmup_calls=0)`.
 
 ### 6.2 Custom meters
 
@@ -727,8 +754,8 @@ The same warning applies when a card change could confound a revision comparison
 |---|---|
 | Benchmark author | Choose the workload, prepare inputs, and select a meter for each case |
 | Meter | Specify `warmup_calls` and supply an optional `sync` callable |
-| Shared worker code | Run the meter's untimed calls once per case in each worker, place each wait, and read the clock around timed work |
-| Adapter | Bind the target, manage setup and cleanup, resolve the meter, translate observations, and record the timing protocol |
+| Shared worker code | Implement `prepare` for untimed calls and `timed_loop` for timed batches. Place each wait and read the clock around timed work. |
+| Adapter | Bind the target, manage setup and cleanup, and resolve the meter. Call [`prepare`](#52-untimed-warm-up) before passing the timing callback to pyperf. Translate observations and record the timing protocol. |
 | Runner | Verify requested hardware and constrain which devices the launched process can see |
 | Comparator | Group candidates by run-profile projection, enforce the frequency guard, warn about meter and resource differences and explain any refusal |
 
@@ -736,7 +763,7 @@ The same warning applies when a card change could confound a revision comparison
 
 | Decision | Consequence |
 |---|---|
-| Make `warmup_calls` a meter attribute (§6.1) | Every case defaults to one untimed call per worker, with or without a wait. A suite can override the count per instance, including setting it to zero. |
+| Make `warmup_calls` a meter attribute (§6) | Every case defaults to one untimed call per worker, with or without a wait. A suite can override the count per instance, including setting it to zero. |
 | Match `warmup_calls` as a protocol field (§9.1) | Comparisons require equal preparation counts even when the backends need different waits. |
 | Put the resolved meter name in protocol (§8) | Changing the wait can start a new historical series even when its frequency stays the same. |
 | Change the run projections together with the eligibility guard (§9) | Allow comparisons across meters and selected devices with prominent warnings. Always refuse `per-call` against `per-batch`. |
