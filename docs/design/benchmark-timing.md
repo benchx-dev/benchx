@@ -193,25 +193,37 @@ the wait and give 3 ms.
 
 ## 5. The timing loop
 
-Pyperf asks a worker to time a batch of `loops` calls to `foo()`, the
-benchmark with its arguments bound. The worker binds `sync = meter.sync`
-and chooses the loop before starting the clock.
+Pyperf runs benchmarks in worker processes. In each worker, the benchx
+adapter supplies a function that times one **batch**, a group of calls
+to the same benchmark.
 
 ### 5.1 Timing a batch
 
-**Benchx uses per-call synchronization** (`per-call`) when the
-[meter](#6-the-meter-contract) supplies `sync`. The worker waits for each
-result before starting the next call or stopping the clock, as with the
+Take the two calls in [§3](#3-latency-and-throughput). To measure latency,
+start the clock before the first call, wait for its result before starting
+the second, and wait for the second result before stopping the clock.
+The batch takes 10 ms, giving a mean serial latency of **5 ms**.
+
+Waiting after every call is **per-call synchronization** (`per-call`).
+Benchx uses this schedule whenever it adds a wait, as does the
 [`XPBenchmark` wrapper](#43-scipys-xpbenchmark-base-class).
 
-With **per-batch synchronization** (`per-batch`), a harness submits all
-calls first, then waits once for all their results before stopping the
-clock. Calls can overlap, as in [PyTorch's block timer](#42-pytorch-brackets-a-block).
-Benchx has no per-batch mode. See [§11.1](#111-fixed-batch-throughput)
-for the proposed throughput extension.
+Waiting once for all results at the end is **per-batch synchronization**
+(`per-batch`). Calls can overlap, as in [PyTorch's block timer](#42-pytorch-brackets-a-block).
+The same two calls take 9 ms, or **4.5 ms** amortized per call. Benchx
+has no per-batch mode ([§11.1](#111-fixed-batch-throughput)).
 
-For `loops > 0`, the per-call path in `benchx_params.timed_loop`
-reduces to the following code. `timer()` reads the wall clock in seconds.
+Let `foo()` be the benchmark with its arguments bound. In our example,
+it queues one chain of matrix products and returns while the GPU is
+still working. A [meter](#6-the-meter-contract) tells benchx how to wait
+for the result. Here its `sync(value)` function waits for the chain to
+finish.
+
+The adapter calls `benchx_params.timed_loop` to build `run`, the
+[timing function it passes to pyperf][pyperf]. Pyperf calls `run(loops)`
+with the batch size, a positive integer. The function returns elapsed
+seconds to pyperf and saves the last result in `run.last` for pytest.
+In this sketch, `timer()` reads the wall clock in seconds.
 
 ```python
 def run(loops):
@@ -226,32 +238,37 @@ def run(loops):
     return elapsed
 ```
 
-The loop handles the last call separately so it can release intermediate
-results and let pytest return the final value without calling `foo` again.
+In our example, `run(2)` returns `0.010` seconds. Pyperf counts one
+operation per call (`inner_loops=1`), so it divides by two to get
+`0.005` seconds per call. Each retained batch gives one observation,
+including loop overhead and any waits.
+
+Handling the last call separately lets the loop release intermediate
+results and lets pytest return the final value without calling `foo` again.
 For `loops == 1`, only the last call runs. The sketch omits garbage
 collection handling and the single-call optimization.
 
-With `sync=None`, benchx adds **no wait** (`none`), even if `foo()` itself
-waits. This loop calls `foo()` directly, with no extra call or conditional
-per iteration.
-
-The [pyperf callback][pyperf] returns total seconds. With `inner_loops=1`,
-pyperf divides by `loops` once. Each retained batch gives one observation,
-including loop overhead and any waits. For the two calls in
-[§3](#3-latency-and-throughput), the per-call waits give a mean serial
-latency of **5 ms** (10 ms / 2). A single wait at the end would give an
-amortized cost of **4.5 ms** per call (9 ms / 2).
+Before timing, `timed_loop` checks the meter's `sync` attribute. With
+`sync=None`, it builds a loop that adds **no wait** (`none`), even if
+`foo()` itself waits. That loop calls `foo()` directly, with no extra
+call or conditional per iteration.
 
 [pyperf]: https://pyperf.readthedocs.io/en/stable/api.html#pyperf.Runner.bench_time_func
 
 ### 5.2 Untimed warm-up
 
-In this proposal, **the benchx adapter calls `prepare` once per case in
-each pyperf worker**, including calibration workers. The pyperf manager
-starts the workers and never calls `prepare`.
+The first call may compile code for a particular shape, dtype, and device.
+To trigger compilation before timing, the proposed `prepare` helper makes
+`meter.warmup_calls` untimed calls to the same `foo` the worker will time.
+**The default is one untimed call, with or without a wait.**
+
+**The benchx adapter calls `prepare` once per case in each pyperf worker**,
+including calibration workers. The pyperf manager starts the workers and
+never calls `prepare`.
 
 For fixed arguments, the adapter binds `foo` and resolves the meter, then
-runs these lines in the worker. Here `runner` is a `pyperf.Runner`.
+runs these lines in the worker. Here `case` is the benchmark case name
+and `runner` is a `pyperf.Runner`.
 
 ```python
 prepare(foo, meter)
@@ -264,10 +281,7 @@ The adapter never repeats `prepare` between batches. For ASV and pytest
 benchmarks with setup hooks, the adapter also manages
 [setup and teardown](#71-setup-and-teardown) around the untimed calls.
 
-The shared `prepare` helper makes `meter.warmup_calls` untimed calls to
-the same `foo` the worker will time. The first call may compile code for
-a particular shape, dtype, and device. **The default is one untimed call,
-with or without a wait.**
+During warm-up, `prepare` applies the same per-call wait as the timed loop.
 
 ```python
 def prepare(foo, meter):
