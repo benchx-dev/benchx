@@ -102,6 +102,7 @@ can run the chains back to back, from 1 to 5 ms and from 5 to 9 ms.
 | Two calls | Wait after each | Wait after both |
 |---|---|---|
 | Calls start | 0 and 5 ms | 0 and 3 ms |
+| Calls return | 3 and 8 ms | 3 and 6 ms |
 | Results ready | 5 and 10 ms | 5 and 9 ms |
 | Throughput | 200 results/s | ≈ 222 results/s |
 
@@ -115,30 +116,39 @@ the second takes 6 ms (9 ms − 3 ms).
 
 ## 4. Prior art
 
-Two questions connect these timers to §3. **Can the next call start before this one
-finishes?** And **does the clock include the wait?** CuPy illustrates why both matter.
-It waits between repetitions but stops its host clock before the wait.
+**What would each harness report for the matrix products in §§2–3?**
+The answer depends on when the second call starts and when the clock
+stops. Assume the same timings on one GPU stream and negligible harness
+overhead.
 
-| Harness and stable release | Timed interval | Interpretation for asynchronous work |
+| Harness | Timed interval | What the result means |
 |---|---|---|
-| [CuPy 14.3.0](https://github.com/cupy/cupy/releases/tag/v14.3.0) · [`cupyx.profiler.benchmark`](https://github.com/cupy/cupy/blob/v14.3.0/cupyx/profiler/_time.py#L164-L234) | Host call through return and a separate event interval per device | Two per-call measurements. Neither directly gives caller latency through the wait or sustained throughput. |
-| [PyTorch 2.16.0](https://github.com/pytorch/pytorch/releases/tag/v2.16.0) · [`torch.utils.benchmark.Timer`](https://github.com/pytorch/pytorch/blob/v2.16.0/torch/utils/benchmark/utils/timer.py#L17-L20) | [Block duration](https://github.com/pytorch/pytorch/blob/v2.16.0/torch/utils/benchmark/utils/timer.py#L305-L381) including the final wait, [divided by the statement count](https://github.com/pytorch/pytorch/blob/v2.16.0/torch/utils/benchmark/utils/common.py#L105-L112) | Amortized cost when calls overlap. Its reciprocal gives throughput at that block size. |
-| SciPy's [`XPBenchmark`][xpbenchmark] base class with [ASV Runner 0.3.2](https://github.com/airspeed-velocity/asv_runner/releases/tag/v0.3.2) | [Time per benchmark method](https://github.com/airspeed-velocity/asv_runner/blob/v0.3.2/asv_runner/benchmarks/time.py#L213-L246), including waits inside `self.func` | Mean serial latency when the method makes one synchronized call, including method overhead. |
-| [Benchx timing loop](#5-the-timing-loop) with a per-call wait | Wall time through the final wait, divided by the call count | Mean serial latency even when one sample contains many calls. |
+| [CuPy](https://github.com/cupy/cupy/releases/tag/v14.3.0) profiler | Host (0–3 ms), GPU events (1–5 ms) | **3 ms** host time and **4 ms** device time per call |
+| [PyTorch](https://github.com/pytorch/pytorch/releases/tag/v2.16.0) `Timer` | Two calls and one final wait (0–9 ms) | **4.5 ms** amortized cost per statement |
+| SciPy's [`XPBenchmark`][xpbenchmark] with [ASV Runner](https://github.com/airspeed-velocity/asv_runner/releases/tag/v0.3.2) | One method call including the wait in `self.func` (0–5 ms) | **5 ms** serial latency for one wrapped call |
+| [Benchx](#5-the-timing-loop) with a per-call wait | Both calls and both waits (0–10 ms) | **5 ms** mean serial latency |
+| Benchx without a meter | Both calls without a wait (0–6 ms) | **3 ms** mean host time per call |
+
+CuPy and benchx without a meter both report **3 ms** of host time per
+call. CuPy waits until 5 ms to start the second call. Benchx starts it
+at 3 ms and stops the clock at 6 ms. The second result is ready at 9 ms,
+so dividing two calls by 6 ms would overstate throughput.
 
 ### 4.1 CuPy records two timelines
 
-CuPy creates event pairs per device, warms up and drains the participating streams.
-For each repetition it does three things.
+[`cupyx.profiler.benchmark`](https://github.com/cupy/cupy/blob/v14.3.0/cupyx/profiler/_time.py#L164-L234)
+creates event pairs per device, warms up, and drains the participating
+streams. For each repetition it does three things.
 
-1. Record a start event on each selected device’s current stream.
-2. Read `perf_counter()`, call the function once and read `perf_counter()` again.
-3. Record the end events, wait for them and read the elapsed device intervals.
+1. Record a start event on each selected device's current stream.
+2. Read `perf_counter()`, call the function once, and read `perf_counter()` again.
+3. Record the end events, wait for them, and read the elapsed device intervals.
 
-In the example from §2, the [host clock][cupy] would give 3 ms in `cpu_times` and
-the device events 4 ms in `gpu_times`. The 2 ms wait keeps repetitions from running
-ahead. Neither series reports the caller’s 5 ms latency. Taking the reciprocal of
-either duration would miss part of the repetition.
+CuPy follows the “wait after each” schedule in §3. The [host clock][cupy]
+covers 0–3 ms and 5–8 ms (`cpu_times`), excluding each 2 ms wait.
+The GPU events span 1–5 ms and 6–10 ms (`gpu_times`), missing the first
+millisecond of each call. Neither interval captures the full 5 ms latency.
+Taking either reciprocal would overstate the rate of 200 results/s.
 
 [cupy]: https://docs.cupy.dev/en/v14.3.0/user_guide/performance.html#benchmarking
 
@@ -148,26 +158,35 @@ different devices can overlap. See §10.1 for the correction to the
 
 ### 4.2 PyTorch brackets a block
 
-The default timer for Python statements synchronizes the available accelerator before
-reading the host clock. The initial wait falls outside the interval and the final wait
+For Python statements, [`torch.utils.benchmark.Timer`](https://github.com/pytorch/pytorch/blob/v2.16.0/torch/utils/benchmark/utils/timer.py#L17-L20)
+defaults to synchronizing the accelerator before each host clock reading.
+The initial wait falls outside the timed interval and the final wait
 falls inside it. A custom timer can change these boundaries.
 
-`blocked_autorange` chooses a block size to amortize timer overhead. `Measurement.times`
-divides each duration by `number_per_run`. With one call per statement, the two-call
-block in §3 takes 9 ms including the final wait. PyTorch reports 4.5 ms per statement,
-equivalent to about 222 results/s **at that block size**. Changing the block size
-can change how much work overlaps.
+With one asynchronous call per statement, [`timer.timeit(number=2)`](https://github.com/pytorch/pytorch/blob/v2.16.0/torch/utils/benchmark/utils/timer.py#L259-L273)
+follows the “wait after both” schedule in §3. The second call returns at
+6 ms, but the timer waits until 9 ms. [`Measurement.times`](https://github.com/pytorch/pytorch/blob/v2.16.0/torch/utils/benchmark/utils/common.py#L105-L112)
+divides the 9 ms block duration by `number_per_run` (2), giving 4.5 ms
+per statement. The reciprocal gives throughput at that block size,
+about 222 results/s.
 
-With one call per block the result approximates synchronized latency. If the statement
-itself waits after every call, even a large block measures mean serial latency.
+[`blocked_autorange`](https://github.com/pytorch/pytorch/blob/v2.16.0/torch/utils/benchmark/utils/timer.py#L305-L381)
+chooses a block size to amortize timer overhead. Changing the size can
+change how much work overlaps. With one call per block, or a wait in
+every statement, the timer measures the 5 ms serial latency from §2.
 
 ### 4.3 SciPy's `XPBenchmark` base class
 
 During setup, [`XPBenchmark`][xpbenchmark] can wrap `self.func` to wait for
 the JAX result, the current CuPy stream, or the CUDA device for Torch.
 When it applies `jax.jit`, it sets `self.warmup` so the subclass can call
-`self.func` during setup. In the timed method, calling `self.func` includes
-the wait. Calling the underlying function directly bypasses it.
+`self.func` during setup.
+
+ASV Runner [times the whole benchmark method](https://github.com/airspeed-velocity/asv_runner/blob/v0.3.2/asv_runner/benchmarks/time.py#L213-L246).
+Suppose the method calls `self.func` once with the CuPy backend. The
+function in §2 returns at 3 ms, but the wrapper waits for the stream and
+returns at 5 ms. Calling the underlying function directly would bypass
+the wait and give 3 ms.
 
 [xpbenchmark]: https://github.com/scipy/scipy/blob/e4e854eaa8f18d807cd3496028e257e36caa93cc/benchmarks/benchmarks/common.py#L22-L254
 
