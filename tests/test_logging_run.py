@@ -282,6 +282,28 @@ def test_a_parametrized_case_logs_its_workload_and_parameter_values_before_it_ru
     assert lines.index(listed) < first  # listed once, before the first case
 
 
+def test_the_log_reports_the_resolved_meter_once_per_case_at_debug(tmp, capsys):
+    pytest.importorskip("pyperf")
+    (tmp / "m.py").write_text(
+        "from types import SimpleNamespace\n"
+        "def bench_work(i):\n    return i\n"
+        "meters = [SimpleNamespace(name='lab:wait', sync=lambda value: None), None, 'lab:unknown']\n"
+        "bench_work.params = [0, 1, 2]\n"
+        "bench_work.meter_for = lambda i: meters[i]\n"
+    )
+    flags = ["--processes", "2", "--values", "1", "--warmups", "0", "--loops", "1"]
+    assert cli.main(["bench", "m.py", "--run-key", "r1", "--no-ingest", *flags]) == cli.EXIT_OK
+    lines = lines_of(tmp)
+    choices = [line for line in lines if re.search(r" DEBUG case .*: (?:no )?meter\b", line)]
+    assert [line.split(" DEBUG ", 1)[1] for line in choices] == [
+        "case 1/3 bench_work-0: meter lab:wait",
+        "case 2/3 bench_work-1: no meter",
+    ]
+    assert "unknown meter" in record(lines, "WARNING", "bench_work-2: error")
+    captured = capsys.readouterr()
+    assert "lab:wait" not in captured.out + captured.err
+
+
 def test_untracked_paths_are_said_once_as_info_and_capped(caplog):
     """The identity covers tracked files only; the log names what it leaves out (schema §4.1), once per tree."""
     log.configure(False)

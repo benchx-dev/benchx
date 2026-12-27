@@ -529,6 +529,10 @@ def run(order_path, out_dir, allow_collectors=False) -> dict:
                 else applied_protocol
             )
             protocol = {**case_protocol, "harness": adapter.harness(native_info)}
+            if "meter" in protocol:
+                logger.debug("%s: meter %s", label, protocol["meter"])
+            elif protocol.get("synchronization") == "none":
+                logger.debug("%s: no meter", label)
 
             results, case_paths = [], []
             for output in [*adapter.translate(case, order["quantities"], run_, attempted), _load_output(load)]:

@@ -574,6 +574,9 @@ the name enters results. If setup replaces a handle on each call, have
 
 ### Reading and comparing results
 
+Use `-vv` to see the meter name or `no meter` after each case whose workers
+report a timing protocol. The default `bx.log` includes these DEBUG lines.
+
 In `coordinates.protocol`, `synchronization` is `none` when the harness adds
 no wait, or `per-call` with the selected `meter` name. A reported device goes
 in `coordinates.resource_selection`. Benchx leaves it out when unknown.
