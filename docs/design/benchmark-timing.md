@@ -30,9 +30,17 @@ extensions (§11).
 
 ## 2. Quantities and measurement boundaries
 
-For one call to `foo()`, imagine reading the host clock at three points. The caller
-starts the call at `start`, gets the return value at `returned` and finishes waiting
-for the result at `ready`.
+**When should we stop the clock?** An asynchronous call can return before
+its result is ready. If the caller needs the result immediately, the wait
+is part of the latency.
+
+Suppose a function takes 3 ms to queue a chain of matrix products on a
+GPU. The GPU starts the first product while the host queues the rest.
+When the function returns, the caller still has 2 ms to wait.
+
+To measure device time, a profiler queues a *start event* before the first
+product and an *end event* after the last. The GPU timestamps these
+markers as it reaches them, here at 1 ms and 5 ms.
 
 ```mermaid
 ---
@@ -46,57 +54,64 @@ config:
     sectionFontSize: 14
 ---
 gantt
-    accTitle: One call with a per-call wait
-    accDescr: The host returns at 3 ms and waits until 5 ms. GPU events span 1 to 5 ms.
+    accTitle: One asynchronous call and the wait for its result
+    accDescr: Python queues matrix products from 0 to 3 ms, then waits for the result until 5 ms. The GPU reaches the start event at 1 ms and the end event at 5 ms.
     dateFormat x
     axisFormat %-L ms
     todayMarker off
     section Host
-    foo() · 3 ms           :call, 0, 3ms
-    Wait · 2 ms            :wait, after call, 2ms
+    Queue matrix products · 3 ms  :call, 0, 3ms
+    Wait for result · 2 ms        :wait, after call, 2ms
     section GPU
-    Event interval · 4 ms  :gpu, 1, 4ms
+    Start event                   :milestone, first, 1, 0ms
+    Matrix products · 4 ms        :gpu, after first, 4ms
+    End event                     :milestone, last, after gpu, 0ms
     section Total
-    Start to ready · 5 ms  :wall, 0, 5ms
+    Wall time · 5 ms              :wall, 0, 5ms
 ```
 
-The host returns at 3 ms and waits another 2 ms. The GPU interval runs from 1 to 5 ms,
-overlapping the host call by 2 ms. **The caller waits 5 ms in total.** Adding the
-host and GPU intervals gives 7 ms and counts the overlap twice. Taking their maximum
-gives 4 ms and misses the first millisecond.
+**The caller spends 5 ms in total**, 3 ms in the call and 2 ms waiting.
+Adding the 3 ms call to the 4 ms between events counts the overlap twice.
+Taking the longer interval misses the first millisecond.
 
-| Quantity | Measurement | Interpretation |
+| Quantity | Interval | Measurement |
 |---|---|---|
-| `wall-time` with a per-call wait | `ready - start` | Elapsed time the caller pays, including dispatch, any blocking inside the function and the explicit wait. |
-| `host-time` | `returned - start` | Elapsed time inside the host call. It can include allocation, compilation, transfers, descheduling and internal waits. Dispatch is only one possible component. |
-| `cpu-time` | Difference between process CPU clock readings | CPU execution charged to the process. Sleeping while a device works costs little CPU time. Several active CPU threads can accumulate more CPU time than elapsed wall time. |
-| `gpu-time` | Elapsed time between two device events | An interval on a device timeline. Its coverage depends on the streams and dependencies between the events. It may include idle gaps. |
-| Time in the explicit wait | `ready - returned` | Remaining work visible at return plus the overhead of waiting. Work that finished before return does not contribute to this interval. |
+| `wall-time` with a per-call wait | 0–5 ms | From the start of the call until the wait ends. |
+| `host-time` | 0–3 ms | From the start of the call until it returns. Can include dispatch, allocation, compilation, transfers, descheduling, and internal waits. |
+| Explicit wait | 3–5 ms | Time the caller spends waiting after return, including synchronization overhead. |
+| `gpu-time` | 1–5 ms | Device time between events, including any idle gaps. The streams and their dependencies determine which work the events cover. |
+| `cpu-time` | Not shown | Difference between process CPU clock readings. Sleeping costs little CPU time. Several active threads can accumulate more CPU time than elapsed wall time. |
 
-The diagram shows the boundaries for one call. [CuPy's profiler](#41-cupy-records-two-timelines)
-reports the host and GPU intervals separately. When calls share setup, benchx
-can time the group with two clock reads and still wait after every call.
-
-Each observation averages a group of calls, so benchx records **`wall-time` in
-seconds**. The [result schema, Appendix A](benchmark-result-schema.md) uses `latency`
-for individual requests. A median of pyperf observations summarizes mean call times.
-Those means cannot recover individual-call p99 latency.
-
-Here `host-time` describes the interval through return. For asynchronous work it can
-include backpressure from earlier submissions.
+Each observation records the mean **`wall-time` in seconds per call** over
+a batch. The [result schema, Appendix A](benchmark-result-schema.md) uses
+`latency` for individual requests. A median of batch means cannot recover
+individual-call p99 latency.
 
 ## 3. Latency and throughput
 
-**Serial latency** measures time to completion for one operation before starting the
-next. **Throughput** counts completed operations per elapsed second under a specified
-workload. Several operations in flight can overlap work and share the cost of a wait.
+**Latency** is the time from the start of a call until its result is ready.
+**Throughput** counts how many results become available per second.
 
-Suppose each call takes 1 ms when run serially, yielding 1,000 operations/s. Submitting
-32 calls before waiting might finish in 4 ms, yielding 8,000 operations/s. The average
-cost is 125 µs per operation even if no result was ready that quickly.
+Consider two independent calls to the function in [§2](#2-quantities-and-measurement-boundaries).
+Each queues a chain of matrix products. If we wait for the first result,
+the GPU sits idle from 5 to 6 ms while the host queues the next chain.
 
-Both examples can use two clock reads. Waiting after every call measures mean serial
-latency. Waiting once for the group measures amortized cost at that batch size.
+If we start the second call as soon as the first returns at 3 ms, the GPU
+can run the chains back to back, from 1 to 5 ms and from 5 to 9 ms.
+
+| Two calls | Wait after each | Wait after both |
+|---|---|---|
+| Calls start | 0 and 5 ms | 0 and 3 ms |
+| Results ready | 5 and 10 ms | 5 and 9 ms |
+| Throughput | 200 results/s | ≈ 222 results/s |
+
+In both runs, we read the clock before the first call and again when
+both results are ready. Dividing 10 ms by two gives the **mean serial
+latency** of 5 ms. Dividing 9 ms by two gives the **amortized cost** of
+4.5 ms per call at this batch size.
+
+Throughput improves even though the first result still takes 5 ms and
+the second takes 6 ms (9 ms − 3 ms).
 
 ## 4. Prior art
 
@@ -138,10 +153,10 @@ reading the host clock. The initial wait falls outside the interval and the fina
 falls inside it. A custom timer can change these boundaries.
 
 `blocked_autorange` chooses a block size to amortize timer overhead. `Measurement.times`
-divides each duration by `number_per_run`. Suppose a block contains the 32 independent
-calls from §3 and takes 4 ms including the final wait. PyTorch reports 125 µs per
-statement. Its reciprocal is 8,000 operations/s **at that block size**. Changing the
-block size can change how much work overlaps.
+divides each duration by `number_per_run`. With one call per statement, the two-call
+block in §3 takes 9 ms including the final wait. PyTorch reports 4.5 ms per statement,
+equivalent to about 222 results/s **at that block size**. Changing the block size
+can change how much work overlaps.
 
 With one call per block the result approximates synchronized latency. If the statement
 itself waits after every call, even a large block measures mean serial latency.
@@ -754,10 +769,11 @@ Batch size then bounds the number of live results.
 | Seconds per operation | `elapsed / loops` | `elapsed / (loops * B)` |
 | Reciprocal | Serial completion rate | Completed operations/s at batch size `B` |
 
-In §3, 32 batches of 32 calls taking 128 ms yield 125 µs per operation. The benchmark
-runs the inner batch. Pyperf uses `inner_loops=32` for normalization and can increase
-`loops` without changing the number of calls between waits. A future result would
-record batch size alongside `per-batch`. This proposal exposes no batch setting.
+Ten batches like the one in §3 take 90 ms for 20 calls, or 4.5 ms per call. The
+benchmark runs each two-call batch. Pyperf uses `inner_loops=2` for normalization
+and can increase `loops` without changing the number of calls between waits. A future
+result would record batch size alongside `per-batch`. This proposal exposes no batch
+setting.
 
 ### 11.2 Separate host and device measurements
 
