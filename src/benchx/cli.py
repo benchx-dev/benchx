@@ -1620,7 +1620,7 @@ def main(argv=None):
         help="revisions: a revision or tree id prefix; environments: the label value; "
         "variants: the parameter's recorded value, quotes included ('baseline'); "
         "required in read mode, and in measure mode only for variants "
-        "(default: the first declared value)",
+        "(default: the first value collected after filtering)",
     )
     read = p.add_argument_group("read mode")
     read.add_argument(

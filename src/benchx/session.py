@@ -26,8 +26,7 @@ from pathlib import Path
 from . import adapters, config, harnesses, log, orders, runner, snapshot
 from . import compare as compare_mod
 from . import target as target_mod
-from .adapters import benchx_params
-from .adapters.base import Unsupported, parametrized_workload
+from .adapters.base import Unsupported
 from .errors import SessionError
 from .identity import normalize_remote
 
@@ -666,26 +665,24 @@ def compare_targets(
     )
 
 
-def _declared_by(runnable: dict, environment_variables) -> dict[str, list[str]]:
-    """Each workload parameter an order would record, and who declares it: the selected
-    benchmarks' `param_names`, and the order's `-e` variables (shown as `-e`), which the
-    runner records as workload parameters too."""
-    found: dict[str, list[str]] = {}
-    for name, info in sorted(runnable["benchmarks"].items()):
-        for parameter in info["param_names"]:
-            found.setdefault(parameter, []).append(name)
+def _declared_by(workloads: dict, environment_variables) -> dict[str, list[str]]:
+    """Who declares each parameter the runner would record, once per benchmark."""
+    found: dict[str, set[str]] = {}
+    for name, parameters in workloads.values():
+        for parameter in parameters:
+            found.setdefault(parameter, set()).add(name)
+    declared = {parameter: sorted(names) for parameter, names in found.items()}
     for name in sorted(environment_variables or {}):
-        found.setdefault(name, []).append("-e")
-    return found
+        declared.setdefault(name, []).append("-e")
+    return declared
 
 
-def _infer_parameter(runnable: dict, environment_variables) -> str:
-    """The workload parameter to vary when the caller names none: the only one the selected
-    benchmarks and the order's variables give. Several are refused, naming who declares each."""
-    found = _declared_by(runnable, environment_variables)
+def _infer_parameter(found: dict[str, list[str]]) -> str:
+    """Infer a unique workload parameter, otherwise name the alternatives and who declares them."""
     if not found:
         raise SessionError(
-            "nothing to vary: no workload parameter in the selected benchmarks (declare one in `params`/`param_names`)"
+            "nothing to vary: no workload parameter in the selected benchmarks "
+            "(declare one with `params`/`param_names` or parametrize a pytest test or fixture)"
         )
     if len(found) > 1:
         who = ", ".join(f"{parameter} ({', '.join(declared)})" for parameter, declared in sorted(found.items()))
@@ -695,52 +692,33 @@ def _infer_parameter(runnable: dict, environment_variables) -> str:
     return next(iter(found))
 
 
-def _split_cases(module, runnable: dict, cases: list[str], parameter: str) -> tuple[dict, list[str]]:
-    """The selected cases by their value of `parameter`, as the search names that select each
-    one exactly (`benchx_params.search_name`), in declaration order; and the benchmarks that
-    have no such parameter, whose cases run on neither side."""
+def _split_cases(workloads: dict, parameter: str) -> tuple[dict[str, list[str]], list[str]]:
+    """Group selected case ids by the value the adapter records, in discovery order.
+    Every benchmark declaring the parameter must take the same two values."""
     by_value: dict[str, list[str]] = {}
-    without: list[str] = []
-    for case in cases:
-        name, index = runnable["cases"][case]
-        value = module.workload(case, runnable)[1].get(parameter)
-        if value is None:
-            if name not in without:
-                without.append(name)
+    # Keep discovery order for the default baseline and for diagnostics.
+    without = {}
+    taken = {}
+    for case, (name, parameters) in workloads.items():
+        if parameter not in parameters:
+            without[name] = None
             continue
-        by_value.setdefault(value, []).append(
-            benchx_params.search_name(name, runnable["benchmarks"][name]["params"], index)
-        )
-    return by_value, without
-
-
-def _the_two_values(runnable: dict, cases: list[str], parameter: str) -> list[str]:
-    """The two values of `parameter` the selected cases take, in declaration order. Every
-    benchmark that has the parameter must take the same two, or a third value would fail
-    `two-sides` only after the whole run."""
-    taken: dict[str, list[str]] = {}
-    for case in cases:
-        name, index = runnable["cases"][case]
-        info = runnable["benchmarks"][name]
-        if parameter in info["param_names"]:
-            value = benchx_params.combination(info["params"], index)[info["param_names"].index(parameter)]
-            taken.setdefault(name, [])
-            if value not in taken[name]:
-                taken[name].append(value)
+        value = parameters[parameter]
+        by_value.setdefault(value, []).append(case)
+        taken.setdefault(name, {})[value] = None
     if not taken:
-        declared = sorted(_declared_by(runnable, None))
+        declared = sorted(_declared_by(workloads, None))
         raise SessionError(
             f"no selected benchmark declares a parameter {parameter!r}"
             + (f" (declared: {', '.join(declared)})" if declared else "")
         )
-    values = next(iter(taken.values()))
-    if len(values) != 2 or any(set(v) != set(values) for v in taken.values()):
+    if len(by_value) != 2 or any(len(values) != 2 for values in taken.values()):
         shown = "; ".join(f"{name}: {', '.join(v)}" for name, v in taken.items())
         raise SessionError(
             f"a comparison has two sides: the selected benchmarks must take the same two "
             f"values of {parameter}, not [{shown}]. Narrow them with --filter"
         )
-    return values
+    return by_value, list(without)
 
 
 def compare_variants(
@@ -776,11 +754,11 @@ def compare_variants(
     """Alternate the two values of one workload parameter of one target over `rounds` rounds,
     deliver every result to `store`, and return the run-mode comparison document (UC-02).
 
-    The benchmark declares the parameter (`params` and `param_names`). `parameter` is its
-    name, else the only parameter the selected benchmarks and `environment_variables` give.
-    Each round runs one order per value: that value's cases only, `baseline` first at slot
-    2r (a value as recorded, `'baseline'` with its quotes; default the first declared), the
-    other at slot 2r + 1. Benchmarks without the parameter run on neither side. The other
+    `parameter` names a benchmark parameter. If omitted it must be the only parameter
+    the selected benchmarks and `environment_variables` give. Each round runs one order
+    per value, baseline first in even rounds and contender first in odd rounds.
+    `baseline` is a value as recorded (`'baseline'` with its quotes) and defaults to the
+    first collected. Benchmarks without the parameter run on neither side. The other
     arguments are as for `compare_targets`. Raises SessionError when the session cannot
     start, and runner.Refused when the runner refuses an order.
     """
@@ -792,8 +770,6 @@ def compare_variants(
         raise SessionError(
             f"variants needs a parameter the benchmark declares, and {harness.name} benchmarks have none"
         )
-    if module.workload is not parametrized_workload:  # `_split_cases` reads asv-style `params`
-        raise SessionError(f"--profile variants does not support {harness.name} benchmarks yet")
     side = _side(
         target, suite, "prepare" if build else "describe", harness, environment_variables, provider, timeout=order_s
     )
@@ -810,12 +786,14 @@ def compare_variants(
     except Unsupported as e:
         logger.debug("listing the cases was refused: %s", " | ".join(str(problem) for problem in e.problems))
         raise SessionError("; ".join(str(problem) for problem in e.problems)) from None
+    workloads = {case: module.workload(case, runnable) for case in cases}
+    declared = _declared_by(workloads, environment_variables)
     if parameter is None:
-        parameter = _infer_parameter(runnable, environment_variables)
+        parameter = _infer_parameter(declared)
         if progress:
             progress(f"varying: {parameter} (the only parameter)")
-    by_value, without = _split_cases(module, runnable, cases, parameter)
-    values = _the_two_values(runnable, cases, parameter)
+    by_value, without = _split_cases(workloads, parameter)
+    values = list(by_value)
     if baseline is None:
         baseline = values[0]
     elif baseline not in values:
@@ -826,7 +804,7 @@ def compare_variants(
 
     run_key = run_key or orders.default_run_key("compare")
     out = Path(out) if out else run_directory(results_dir, run_key)
-    filters = {value: harnesses.exact_filter(by_value[value], harness.ARGUMENTS) for value in values}
+    filters = {value: harness.variant_filter(ids, runnable) for value, ids in by_value.items()}
     logger.info("run key %s, output %s, %d round(s)", run_key, out, rounds)
     logger.info(
         "varying %s: baseline %s, contender %s; %s",
@@ -836,7 +814,6 @@ def compare_variants(
         ", ".join(f"{len(by_value[value])} case(s) with {value}" for value in values),
     )
     if logger.isEnabledFor(logging.DEBUG):
-        declared = _declared_by(runnable, environment_variables)
         logger.debug(
             "parameters declared: %s", "; ".join(f"{name}: {', '.join(who)}" for name, who in declared.items())
         )
