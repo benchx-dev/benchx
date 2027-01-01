@@ -196,7 +196,8 @@ the cases it is found in (pyperf and asv, e.g. `--exclude parquet`). A flag the 
 not take is refused. `-e` sets environment variables for the workers and lands in the
 workload's parameters. Precision resolves as flags, then `adapter.precision` in
 `benchx.conf.json` (`bx config init` writes a template), then the harness's defaults, and the
-resolved values are written into the order. `--quantity` takes a comma-separated list,
+resolved values are written into the order. One precision setting has no flag:
+`adapter.precision.gc` (below). `--quantity` takes a comma-separated list,
 and one run collects them all. The workers run the `python` first on `PATH`, which must have
 pyperf (benchx brings it, so any environment benchx is installed in has it).
 
@@ -213,6 +214,12 @@ or during the run, is listed as not comparable (reason `benchmark-changed`) and 
 functions are compared. That suits a function that exercises code elsewhere in the tree.
 When the function body is what changes, declare a `version` (`bench_a.version = "1"`). A
 function without readable source has no version.
+
+A function is timed as an asv benchmark is, by one loop (`benchx_params.timed_loop`): pyperf
+decides the processes, warmups and loops, and the loop reads the clock before and after a batch
+of calls. The garbage collector is off while they run, as asv and `timeit` time;
+`adapter.precision.gc` in `benchx.conf.json` (`"disabled"`, the default, or `"enabled"`)
+sets it, and `protocol.gc` records it.
 
 `bx bench MODULE.py [FUNCTION …]` is the shorthand for the quickest case, timing a few
 functions: the module's git checkout is the target, its path the suite, and the
@@ -290,7 +297,8 @@ timer. For a fast benchmark that timing is mostly timer overhead, and the result
 is flagged `setup-per-call-unbatched`. A benchmark whose calls leave the set-up
 state intact can declare `setup_scope = "sample"` (on the function, class or
 module, as proposed in asv#1613): setup then runs once per value and pyperf
-calibrates loops as usual. The flags are pyperf's
+calibrates loops as usual. The collector is off while calls are timed, as for pyperf
+functions (above). The flags are pyperf's
 (asv's rounds are `--processes`, repeat `--values`, number `--loops`, sample_time
 `--min-time`, and `--warmups`); what they leave out comes from each benchmark's own
 `repeat`, `number`, `sample_time`, `warmup_time` and `timeout`, then asv's defaults
@@ -340,7 +348,9 @@ a message saying so rather than be worked around.
   (pedantic's `rounds`, `iterations` and `warmup_rounds`, the `--benchmark-*` options,
   `@pytest.mark.benchmark(...)`) is not applied; the marker's settings are recorded in
   `provenance.info.pytest_benchmark.declared`, and pedantic's, where they differ from
-  pytest-benchmark's defaults, in `provenance.info.pytest_benchmark.pedantic`.
+  pytest-benchmark's defaults, in `provenance.info.pytest_benchmark.pedantic`. Calls are
+  timed by the same loop as pyperf functions (above), with the garbage collector off;
+  `adapter.precision.gc` sets it, and the marker's `disable_gc` is not read.
 - **Outcomes.** A skipped test is a `skipped` result and a failing one an `error` with
   pytest's message. A test that skips or xfails after the benchmark was timed keeps
   what was timed, and is `skipped` if it did so before. A module that fails to import is warned

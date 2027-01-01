@@ -12,10 +12,9 @@ then the class instance, then the module), `params` and `param_names`, the
 `skip_params`, and the `version` hash of the benchmark's code. It follows
 asv_runner 0.3 (discovery.py, benchmarks/_base.py, benchmarks/time.py) so that
 names, parameter strings and versions agree with what asv itself reports.
-Timing is not here: the driver hands `time_func` to pyperf.
+The timing loop is `benchx_params.timed_loop`; the driver hands `time_func` to pyperf.
 """
 
-import gc
 import hashlib
 import importlib
 import importlib.machinery
@@ -225,13 +224,13 @@ class Benchmark:
                 setup()
         return self.setup_cache()
 
-    def time_func(self):
+    def time_func(self, keep_gc=False):
         """pyperf's time_func(loops): seconds for `loops` calls, the collector off as
-        under asv. With setup hooks, `setup_scope` says how often they run, outside
+        under asv unless `keep_gc`. With setup hooks, `setup_scope` says how often they run, outside
         the timed region: "call" (the default, as asv_runner >= 0.3.0: asv#966,
         asv_runner#53) before every call, so every call sees freshly set-up state;
         "sample" (proposed in asv#1613) once per value, the calls of a value sharing it."""
-        func, args, timer = self.func, self._args(), self.timer
+        timed = params_.timed_loop(self.func, self._args(), self.timer, keep_gc)
         fresh = [True]  # the first value (or call) uses the setup the driver ran
         if not self.setups or self.declared.get("setup_scope", "call") == "sample":
 
@@ -240,35 +239,18 @@ class Benchmark:
                     self.teardown()
                     self.setup()
                 fresh[0] = False
-                enabled = gc.isenabled()
-                gc.disable()
-                try:
-                    start = timer()
-                    for _ in range(loops):
-                        func(*args)
-                    return timer() - start
-                finally:
-                    if enabled:
-                        gc.enable()
+                return timed(loops)
 
             return run
 
         def run_isolated(loops):
-            enabled = gc.isenabled()
-            gc.disable()
             total = 0.0
-            try:
-                for _ in range(loops):
-                    if not fresh[0]:
-                        self.teardown()
-                        self.setup()
-                    fresh[0] = False
-                    start = timer()
-                    func(*args)
-                    total += timer() - start
-            finally:
-                if enabled:
-                    gc.enable()
+            for _ in range(loops):
+                if not fresh[0]:
+                    self.teardown()
+                    self.setup()
+                fresh[0] = False
+                total += timed(1)
             return total
 
         return run_isolated

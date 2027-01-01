@@ -116,7 +116,7 @@
       }
     },
     "precision": {
-      "description": "Harness-neutral precision settings, spelled per the result schema's Appendix B (protocol.{repetitions,calibration,warmup}).",
+      "description": "Harness-neutral precision settings, spelled per the result schema's Appendix B (protocol.{repetitions,calibration,warmup,gc}).",
       "type": "object",
       "additionalProperties": false,
       "required": ["repetitions"],
@@ -173,6 +173,10 @@
               "then": { "not": { "anyOf": [ { "required": ["n_warmup"] }, { "required": ["seconds"] } ] } }
             }
           ]
+        },
+        "gc": {
+          "description": "The garbage collector while timed calls run (protocol.gc): 'disabled' (the default) or 'enabled'. A harness without a collector refuses it.",
+          "enum": ["disabled", "enabled"]
         }
       }
     },
