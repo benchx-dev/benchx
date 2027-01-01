@@ -56,6 +56,7 @@ nav = [
     { "Runner schemas" = "design/runner-schema.md" },
     { "Harness adapter" = "design/harness-adapter.md" },
     { "Benchmark environments" = "design/benchmark-environments.md" },
+    { "Benchmark timing" = "design/benchmark-timing.md" },
     { "Comparator" = "design/comparator.md" },
     { "CI workbench" = "design/ci-workbench.md" },
     { "Prototype scope" = "design/prototype-scope.md" },
@@ -126,6 +127,8 @@ footnotes = {}
 toc.permalink = true
 toc.toc_depth = 4
 pymdownx.details = {}
-pymdownx.superfences = {}
+pymdownx.superfences.custom_fences = [
+  { name = "mermaid", class = "mermaid", format = "pymdownx.superfences.fence_code_format" },
+]
 pymdownx.highlight = {}
 pymdownx.tabbed.alternate_style = true

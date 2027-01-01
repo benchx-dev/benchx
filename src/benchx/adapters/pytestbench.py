@@ -19,7 +19,8 @@ test two of whose cases have the same reprs is left out, with a warning.
 Version: the test function's source hash, in `protocol.pytest_benchmark.benchmark_version`,
 so an edited benchmark starts a new series. Precision is the order's (pyperf's): what
 pytest-benchmark's own settings ask for is not applied, and `@pytest.mark.benchmark(...)`'s,
-and pedantic's other than its defaults, are recorded in provenance.
+and pedantic's other than its defaults, are recorded in provenance. The garbage collector is
+off while calls are timed unless the order's `precision.gc` is "enabled", as in the other adapters.
 """
 
 import logging
@@ -46,7 +47,7 @@ NAME = "pytest-benchmark"
 CONTEXT_KEY = "pytest_benchmark"
 WORKLOAD_PARAMETERS = False
 SUITE_IS_SOURCE = True
-PRODUCER = {"name": "benchx/pytest-benchmark-adapter", "version": "0.1.0", "mapping_version": "pytest-on-pyperf/v1"}
+PRODUCER = {"name": "benchx/pytest-benchmark-adapter", "version": "0.2.0", "mapping_version": "pytest-on-pyperf/v2"}
 QUANTITIES = pyperf.QUANTITIES
 ENV_ALLOWLIST = pyperf.ENV_ALLOWLIST
 
@@ -186,7 +187,7 @@ sys.modules["benchx_pytest_runtime"] = rt
 spec.loader.exec_module(rt)
 
 facts = {{}}
-status = rt.run_case(runner, {root!r}, {case!r}, {skipped!r}, facts)
+status = rt.run_case(runner, {root!r}, {case!r}, {skipped!r}, facts, keep_gc={keep_gc!r})
 project = {project!r}
 if project:  # after the suite's own imports
     facts["project"] = rt.params_.installed(project)
@@ -196,17 +197,18 @@ sys.exit(status)
 """
 
 
-def run_case(runnable, case, flags, env, timeout, native_path, env_names=None, harness_verbosity=0) -> dict:
-    """One pyperf run for the case, from the target; never raises for harness failures, which become results."""
+def run_case(runnable, case, invocation, env, timeout, native_path, env_names=None, harness_verbosity=0) -> dict:
+    """One pyperf run for the case, from the target; never raises for harness failures, which become results.
+    `invocation` is `protocol`'s."""
     return pyperf.run_driver(
         "pytest",
         RUNTIME,
         DRIVER,
-        {"root": str(runnable["root"])},
+        {"root": str(runnable["root"]), "keep_gc": invocation["gc"] == "enabled"},
         {"benchmark": runnable["cases"][case]},
         runnable=runnable,
         case=case,
-        flags=flags,
+        flags=invocation["flags"],
         env=env,
         env_names=snapshot.env_allowlist(env, ENV_ALLOWLIST) if env_names is None else env_names,
         timeout=timeout,
@@ -219,7 +221,10 @@ def run_case(runnable, case, flags, env, timeout, native_path, env_names=None, h
 def case_protocol(applied: dict, run: dict, case: str) -> dict:
     """The order's protocol, and the test function's version when there is one."""
     version = run["native"]["benchx_pytest"]["benchmark"].get("version")
-    return {**applied, "pytest_benchmark": {"benchmark_version": version}} if version else applied
+    protocol = {**applied, **pyperf.case_timing(run, case).protocol}
+    if version:
+        protocol["pytest_benchmark"] = {"benchmark_version": version}
+    return protocol
 
 
 def translate(case: str, quantities: list[str], run: dict, attempted_: int) -> list[dict]:
@@ -231,7 +236,7 @@ def translate(case: str, quantities: list[str], run: dict, attempted_: int) -> l
     said = [line.removeprefix(MESSAGE) for line in run["stderr"].splitlines() if line.startswith(MESSAGE)]
     if said:
         for output in outputs:
-            if output["measurement"]["status"] == "error":
+            if output["measurement"].get("reason") == "harness.error":
                 output["info"]["message"] = said[-1]
     return outputs
 

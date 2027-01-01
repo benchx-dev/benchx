@@ -20,7 +20,8 @@ pytest.importorskip("pyperf")
 
 from benchx import core, runner, snapshot
 from benchx.adapters import pyperf as adapter
-from conftest import SOURCE_URI, order, warnings_of
+from benchx.store import Store
+from conftest import SOURCE_URI, order, requires_pyarrow, warnings_of
 
 FIXTURES = Path(__file__).parent / "fixtures"
 PRECISION = {
@@ -108,6 +109,9 @@ def test_end_to_end_result(tmp, tree):
     assert protocol["repetitions"]["levels"] == PRECISION["repetitions"]["levels"]
     assert protocol["environment"] == "inherit-all"
     assert protocol["harness"]["name"] == "pyperf"
+    assert protocol["synchronization"] == "none" and "meter" not in protocol
+    assert protocol["timer"] == "perf_counter"
+    assert doc["producer"]["mapping_version"] == "pyperf-to-benchx/v2"
     assert doc["coordinates"]["environment"]["system"]["runtime"]["python"]
     kinds = {a["kind"] for a in doc["provenance"]["artifacts"]}
     assert {"native-output", "stdout", "stderr", "driver", "worker-environment"} <= kinds
@@ -321,15 +325,17 @@ def _case_run(tmp, tree, flags, case, env=None):
     env = {**os.environ, **(env or {})}
     runnable = adapter.locate(tree, "mod.py", env)
     applied, invocation = adapter.protocol(PRECISION)
+    if flags is not None:
+        invocation = {**invocation, "flags": flags}
     native = tmp / "case" / "0000.native.json"
     native.parent.mkdir(exist_ok=True)
-    return runnable, env, adapter.run_case(runnable, case, flags if flags is not None else invocation, env, 60, native)
+    return runnable, env, adapter.run_case(runnable, case, invocation, env, 60, native)
 
 
 def test_scrubbing_is_real_without_copy_env(tmp, tree):
     """The negative case: pyperf alone scrubs the environment, so the test above would catch it."""
     _, invocation = adapter.protocol(PRECISION)
-    without = [f for f in invocation if f != "--copy-env"]
+    without = [f for f in invocation["flags"] if f != "--copy-env"]
     _, _, run = _case_run(tmp, tree, without, "needs_openblas", env={"OPENBLAS_NUM_THREADS": "1"})
     assert run["exit_status"] != 0 and run["native"] is None
     assert "OPENBLAS_NUM_THREADS is missing" in run["stderr"]
@@ -337,7 +343,7 @@ def test_scrubbing_is_real_without_copy_env(tmp, tree):
 
 def test_scrubbed_workers_are_reported_as_env_mismatch(tmp, tree):
     _, invocation = adapter.protocol(PRECISION)
-    without = [f for f in invocation if f != "--copy-env"]
+    without = [f for f in invocation["flags"] if f != "--copy-env"]
     _, _, run = _case_run(tmp, tree, without, "f")
     assert run["native"] is not None
     facts, warnings = adapter.observed_environment(run, "f", NAMES)
@@ -497,6 +503,166 @@ def test_translating_captured_output():
     assert adapter.harness(info) == {"name": "pyperf", "version": "2.10.0"}
 
 
+def test_timing_uses_effective_metadata_from_measured_workers_only():
+    native = json.loads((FIXTURES / "pyperf-calibrated.json").read_text())
+    benchmark = native["benchmarks"][0]
+    benchmark["metadata"] = {"benchx_synchronization": "per-call", "benchx_meter": "lab:wait"}
+    for worker in benchmark["runs"]:
+        if worker.get("values"):
+            worker["metadata"]["benchx_timer"] = "lab.elapsed"
+        else:
+            worker["metadata"]["benchx_synchronization"] = "invalid"
+    before = copy.deepcopy(native)
+    applied = {"timer": "perf_counter", "gc": "enabled"}
+    protocol = adapter.case_protocol(applied, {"native": native, "benchmark_version": "v"}, "f")
+    assert protocol == {
+        "timer": "lab.elapsed",
+        "gc": "enabled",
+        "synchronization": "per-call",
+        "meter": "lab:wait",
+        "pyperf": {"benchmark_version": "v"},
+    }
+    out = _translate(native)
+    assert [o["value"] for o in out["measurement"]["observations"]] == [
+        v for worker in benchmark["runs"] for v in worker.get("values", [])
+    ]
+    assert native == before and applied == {"timer": "perf_counter", "gc": "enabled"}
+
+
+@pytest.mark.parametrize(
+    "fields, message",
+    [
+        ({}, "benchx_synchronization"),
+        ({"benchx_synchronization": ["none"]}, "benchx_synchronization"),
+        ({"benchx_synchronization": "per-batch"}, "benchx_synchronization"),
+        ({"benchx_synchronization": "none", "benchx_timer": " "}, "benchx_timer"),
+        ({"benchx_synchronization": "none", "benchx_timer": 12}, "benchx_timer"),
+        ({"benchx_synchronization": "none", "benchx_meter": None}, "benchx_meter"),
+        ({"benchx_synchronization": "per-call"}, "benchx_meter"),
+        ({"benchx_synchronization": "per-call", "benchx_meter": " "}, "benchx_meter"),
+        ({"benchx_synchronization": "per-call", "benchx_meter": {}}, "benchx_meter"),
+    ],
+)
+def test_malformed_timing_cannot_be_a_new_success(fields, message):
+    native = json.loads((FIXTURES / "pyperf-native.json").read_text())
+    del native["metadata"]["benchx_synchronization"]
+    native["metadata"].update(fields)
+    out = _translate(native)
+    assert out["measurement"] == {"status": "error", "reason": "adapter.mapping-failed"}
+    assert message in out["info"]["message"]
+    assert adapter.case_protocol({}, {"native": native}, "f") == {}
+    assert _translate(native, timed_out=True)["measurement"]["reason"] == "timeout"
+
+
+@pytest.mark.parametrize(
+    "first, second",
+    [
+        ({}, {"benchx_timer": "time.monotonic"}),
+        ({}, {"benchx_synchronization": "per-call", "benchx_meter": "lab:other"}),
+        (
+            {"benchx_synchronization": "per-call", "benchx_meter": "lab:one"},
+            {"benchx_synchronization": "per-call", "benchx_meter": "lab:two"},
+        ),
+    ],
+)
+def test_inconsistent_workers_do_not_describe_the_case(first, second):
+    native = json.loads((FIXTURES / "pyperf-native.json").read_text())
+    for worker, fields in zip(native["benchmarks"][0]["runs"], [first, second]):
+        worker["metadata"].update(fields)
+    out = _translate(native)
+    assert out["measurement"] == {"status": "error", "reason": "adapter.mapping-failed"}
+    assert "workers disagree" in out["info"]["message"]
+    assert adapter.case_protocol({}, {"native": native}, "f") == {}
+
+
+def test_only_calibration_or_a_timeout_does_not_establish_a_frequency():
+    native = json.loads((FIXTURES / "pyperf-native.json").read_text())
+    assert adapter.case_protocol({}, {"native": native, "timed_out": True}, "f") == {}
+    native["benchmarks"][0]["runs"] = [{"warmups": [[1, 0.1]]}]
+    assert adapter.case_protocol({}, {"native": native}, "f") == {}
+    assert _translate(native)["measurement"]["reason"] == "harness.no-output"
+
+
+@pytest.mark.parametrize("suffix", ["jsonl", pytest.param("parquet", marks=requires_pyarrow)])
+def test_timing_and_only_reported_resources_survive_the_store(tmp, tree, monkeypatch, suffix):
+    (tree / "mod.py").write_text(
+        textwrap.dedent("""
+        from types import SimpleNamespace
+
+        def bench_work(device):
+            return device
+        bench_work.params = ["cuda:0", "cuda:1"]
+        bench_work.param_names = ["device"]
+        bench_work.meter = SimpleNamespace(name="lab:stream", sync=lambda value: None)
+    """)
+    )
+    run_case = adapter.run_case
+
+    def report(runnable, case, *args, **kwargs):
+        run = run_case(runnable, case, *args, **kwargs)
+        if case == "bench_work-0":
+            run["resource_selection"] = {"gpu_index": 0}
+        return run
+
+    monkeypatch.setattr(adapter, "run_case", report)
+    docs = run_order(tmp, pyperf_order(tree, "reported", "bench_work"), "reported")
+    assert len(docs) == 2
+    for doc in docs:
+        coords = doc["coordinates"]
+        assert coords["protocol"]["meter"] == "lab:stream"
+        assert coords["protocol"]["synchronization"] == "per-call"
+        if coords["workload"]["parameters"]["device"] == "'cuda:0'":
+            assert coords["resource_selection"] == {"gpu_index": 0}
+        else:
+            assert "resource_selection" not in coords
+    store = Store(tmp / f"results.{suffix}")
+    assert store.ingest_paths([tmp / "reported"])["ingested"] == 4
+    stored = store.documents("reported")
+    assert all(doc in stored for doc in docs)
+    if suffix == "parquet":
+        import pyarrow.parquet as pq
+
+        rows = pq.read_table(store.path, columns=["ingest_key", "coordinates"]).to_pylist()
+        columns = {row["ingest_key"]: row["coordinates"] for row in rows}
+        for doc in stored:
+            row = columns[doc["ingest_key"]]
+            assert json.loads(row["protocol"]) == doc["coordinates"]["protocol"]
+            assert json.loads(row["resource_selection"] or "null") == doc["coordinates"].get("resource_selection")
+    for doc in stored:
+        if doc["measurement"].get("kind") == "condition":
+            assert "resource_selection" not in doc["coordinates"]
+            assert doc["coordinates"]["protocol"] == {"probe": runner.LOAD_PROBE}
+
+
+def test_a_worker_disagreement_fails_only_that_case(tmp, tree):
+    (tree / "mod.py").write_text(
+        textwrap.dedent(f"""
+        from pathlib import Path
+        from types import SimpleNamespace
+
+        def select():
+            path = Path({str(tmp / "selected")!r})
+            if path.exists():
+                return SimpleNamespace(name="lab:other", sync=lambda value: None)
+            path.touch()
+
+        def bench_conflict():
+            return 1
+        bench_conflict.meter_for = select
+
+        def bench_consistent():
+            return 2
+    """)
+    )
+    docs = run_order(tmp, pyperf_order(tree, "conflict", "bench_"), "conflict")
+    bad, good = sorted(docs, key=lambda doc: doc["coordinates"]["workload"]["name"])
+    assert outcome(bad) == {"status": "error", "reason": "adapter.mapping-failed"}
+    assert "workers disagree" in bad["provenance"]["info"]["message"]
+    assert "synchronization" not in bad["coordinates"]["protocol"]
+    assert good["measurement"]["status"] == "success"
+    assert good["coordinates"]["protocol"]["synchronization"] == "none"
+
+
 def test_boot_time_is_provenance_not_environment():
     # btime drifts on WSL2; as a system fact it split one environment into several sides (#121)
     native = {"metadata": {"boot_time": "2026-11-16 16:28:41", "platform": "Linux"}}
@@ -592,3 +758,133 @@ def test_the_runner_records_the_order_the_parameters_were_declared_in(tmp, param
     plain = [d for d in docs if d["coordinates"]["workload"]["name"] == "bench_plain"]
     assert sort and all(d["provenance"]["info"]["parameter_names"] == ["n", "key"] for d in sort)
     assert plain and all("parameter_names" not in d["provenance"]["info"] for d in plain)  # nothing to put in order
+
+
+def test_the_collector_is_off_while_calls_are_timed(tmp, tree):
+    (tree / "mod.py").write_text(
+        "import gc\n\ndef f():\n    if gc.isenabled():\n        raise RuntimeError('the collector ran while timed')\n"
+    )
+    (doc,) = run_order(tmp, pyperf_order(tree, "gc-off"), "gc-off")
+    assert outcome(doc)["status"] == "success"
+    assert doc["coordinates"]["protocol"]["gc"] == "disabled"
+
+
+def test_the_orders_gc_enabled_leaves_the_collector_as_found(tmp, tree):
+    (tree / "mod.py").write_text(
+        "import gc\n\ndef f():\n    if not gc.isenabled():\n        raise RuntimeError('the collector was off')\n"
+    )
+    default, enabled = pyperf_order(tree, "gc-default"), pyperf_order(tree, "gc-enabled")
+    enabled["precision"]["gc"] = "enabled"
+    (off,), (on,) = run_order(tmp, default, "gc-default"), run_order(tmp, enabled, "gc-enabled")
+    assert outcome(off)["status"] == "error"  # off by default, so this function saw it off
+    assert outcome(on)["status"] == "success"
+    assert on["coordinates"]["protocol"]["gc"] == "enabled"
+
+
+def test_worker_selects_from_live_values_and_registers_only_a_custom_name(tmp, tree):
+    events = tmp / "events"
+    (tree / "mod.py").write_text(
+        textwrap.dedent(f"""
+        from types import SimpleNamespace
+        def _note(event):
+            with open({str(events)!r}, "a") as out:
+                out.write(event)
+
+        def _wait(value):
+            assert value is result
+            _note("w")
+
+        result = object()
+        direct = SimpleNamespace(name="lab:direct", sync=_wait)
+
+        def benchx_register_meters(registry):
+            _note("r")
+            registry.register(SimpleNamespace(name="lab:registered", sync=_wait))
+
+        def _select(backend, n):
+            assert backend is live
+            _note("s")
+            return "lab:registered" if n == 1 else None
+
+        def bench_grid(backend, n):
+            _note("c")
+            return result
+        live = {{"backend": "test"}}
+        bench_grid.params = [[live], [1, 2]]
+        bench_grid.param_names = ["renamed", "other"]
+        bench_grid.meter_for = _select
+
+        def bench_fixed():
+            _note("c")
+            return result
+        bench_fixed.meter = direct
+    """)
+    )
+    env = dict(os.environ)
+    runnable = adapter.locate(tree, "mod.py", env)
+    cases = adapter.list_cases(runnable, ".*", env)
+    assert cases == ["bench_fixed", "bench_grid-0", "bench_grid-1"]
+    assert not events.exists()  # discovery calls neither the selector nor the hook
+    applied, invocation = adapter.protocol(PRECISION)
+    for case, name, setup in zip(cases, ["lab:direct", "lab:registered", None], ["", "sr", "s"]):
+        events.write_text("")
+        run = adapter.run_case(runnable, case, invocation, env, 60, tmp / f"{case}.native.json")
+        assert run["exit_status"] == 0, run["stderr"]
+        # Two workers, one warmup and two values each, fifty calls each time.
+        assert events.read_text() == (setup + ("cw" if name else "c") * 150) * 2
+        md = run["native"]["metadata"]
+        assert md["benchx_timer"] == "perf_counter"
+        assert md["benchx_synchronization"] == ("per-call" if name else "none")
+        assert md.get("benchx_meter") == name
+        protocol = adapter.case_protocol(applied, run, case)
+        assert protocol["synchronization"] == md["benchx_synchronization"]
+        assert protocol.get("meter") == name
+        assert "meter" not in applied and "synchronization" not in applied
+
+
+def test_a_parameterless_selector_runs_in_calibration_workers_too(tmp, tree):
+    events = tmp / "events"
+    (tree / "mod.py").write_text(
+        textwrap.dedent(f"""
+        from types import SimpleNamespace
+        def _note(event):
+            with open({str(events)!r}, "a") as out:
+                out.write(event)
+        def _choose():
+            _note("s")
+            return SimpleNamespace(name="lab:wait", sync=lambda value: _note("w"))
+        def f():
+            _note("c")
+        f.meter_for = _choose
+    """)
+    )
+    _, _, run = _case_run(
+        tmp, tree, ["--processes", "1", "--values", "2", "--warmups", "1", "--min-time", "0.001"], "f"
+    )
+    native = run["native"]
+    assert run["exit_status"] == 0, run["stderr"]
+    runs = adapter._runs(native, adapter._benchmark(native, "f"))
+    assert any("calibrate_loops" in md for _, md in runs)
+    assert all(md["benchx_meter"] == "lab:wait" for _, md in runs)
+    # Even the calibration worker selects once and waits for every call.
+    assert re.fullmatch(r"(?:s(?:cw)+){" + str(len(runs)) + "}", events.read_text())
+
+
+@pytest.mark.parametrize("failure", ["selection", "wait"])
+def test_meter_failures_are_case_errors(tmp, tree, failure):
+    (tree / "mod.py").write_text(
+        textwrap.dedent("""
+        def f():
+            return 10
+
+        class Meter:
+            name = "lab:bad"
+            def sync(self, value):
+                raise ValueError("wait failed")
+    """)
+        + ("f.meter = 'lab:unknown'" if failure == "selection" else "f.meter = Meter()")
+    )
+    (doc,) = run_order(tmp, pyperf_order(tree, "error"), "error")
+    assert outcome(doc) == {"status": "error", "reason": "harness.error"}
+    assert ("unknown meter" if failure == "selection" else "wait failed") in doc["provenance"]["info"]["message"]
+    assert "synchronization" not in doc["coordinates"]["protocol"]

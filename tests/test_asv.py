@@ -3,7 +3,9 @@
 import json
 import os
 import textwrap
+import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -101,7 +103,7 @@ def results(root, run_key):
 def test_flags_become_precision_and_overrides():
     precision = harnesses.ASV.flags_to_precision(processes=3, values=4, loops=5, warmups=0)
     applied, invocation = asv.protocol(precision)
-    assert invocation == {"processes": 3, "values": 4, "loops": 5, "min_time": None, "warmups": 0}
+    assert invocation == {"processes": 3, "values": 4, "loops": 5, "min_time": None, "warmups": 0, "gc": "disabled"}
     assert applied["repetitions"]["levels"] == [{"unit": "process", "n": 3}, {"unit": "value", "n": 4}]
     assert asv.protocol(asv.default_precision())[1] == {
         "processes": 2,
@@ -109,6 +111,7 @@ def test_flags_become_precision_and_overrides():
         "loops": None,
         "min_time": None,
         "warmups": None,
+        "gc": "disabled",
     }
     with pytest.raises(bench.SessionError):
         harnesses.ASV.flags_to_precision(loops=1, min_time=0.1)
@@ -606,3 +609,226 @@ def test_a_refusal_shows_the_filter_as_it_was_typed(suite, capsys):
         "1 module(s) failed to import",
         "similar",
     ]  # the suite has a module that does not import
+
+
+def test_the_collector_is_off_while_calls_are_timed(suite):
+    (suite / "benchmarks" / "gc_probe.py").write_text(
+        "import gc\n\nclass Collector:\n    def time_off(self):\n"
+        "        if gc.isenabled():\n            raise RuntimeError('the collector ran while timed')\n"
+    )
+    assert cli.main([*ASV, "--filter", "Collector", "--run-key", "gc", "--no-ingest", *FAST]) == cli.EXIT_OK
+    (doc,) = results(suite, "gc").values()
+    assert doc["measurement"]["status"] == "success"
+    assert doc["coordinates"]["protocol"]["gc"] == "disabled"
+
+
+def test_the_config_files_gc_enabled_leaves_the_collector_as_found(suite):
+    (suite / "benchmarks" / "gc_probe.py").write_text(
+        "import gc\n\nclass Collector:\n    def time_off(self):\n"
+        "        if gc.isenabled():\n            raise RuntimeError('the collector ran while timed')\n"
+    )
+    (suite / "benchx.conf.json").write_text(
+        json.dumps(
+            {"schema_version": "benchx/config/0.1.0", "adapter": {"name": "asv", "precision": {"gc": "enabled"}}}
+        )
+    )
+    assert cli.main([*ASV, "--filter", "Collector", "--run-key", "gc", "--no-ingest", *FAST]) == cli.EXIT_OK
+    (doc,) = results(suite, "gc").values()
+    assert doc["measurement"]["status"] == "error"  # the order's policy reached the worker: the collector was on
+    assert doc["coordinates"]["protocol"]["gc"] == "enabled"
+
+
+def test_meter_precedence_uses_explicit_none_and_the_suite_module():
+    registered = SimpleNamespace(name="lab:module", sync=lambda value: None)
+    hooks = []
+
+    def register(registry):
+        hooks.append(registry)
+        registry.register(registered)
+
+    module = SimpleNamespace(__name__="benchmarks.example", meter="lab:module", benchx_register_meters=register)
+
+    class Example:
+        def time_work(self):
+            pass
+
+    bench = asv_runtime._benchmark("time_work", module, Example, Example.time_work)
+    assert not hooks  # discovery
+    assert bench.resolve_meter() is registered
+    instance = bench.sources[1]
+    instance.meter = SimpleNamespace(name="lab:instance", sync=lambda value: None)
+    assert bench.resolve_meter() is instance.meter
+    Example.time_work.meter = None
+    assert bench.resolve_meter() is None
+    Example.time_work.meter_for = lambda: None
+    with pytest.raises(ValueError, match="meter and meter_for"):
+        bench.resolve_meter()
+    assert len(hooks) == 1
+
+
+@pytest.mark.parametrize("scope", ["call", "sample"])
+def test_asv_resolves_once_after_setup_and_waits_before_teardown(scope):
+    events = []
+    cache = object()
+
+    class Example:
+        params = [42]
+        setup_scope = scope
+        clock = 0
+
+        def timer(self):
+            return self.clock
+
+        def setup(self, data, n):
+            assert data is cache and n == 42
+            self.clock += 100
+            self.handle = object()
+            events.append("setup")
+
+        def meter_for(self, n):
+            assert self.handle and n == 42  # no cache argument
+            events.append("choose")
+            return SimpleNamespace(name="lab:live", sync=self.wait)
+
+        def time_work(self, data, n):
+            assert data is cache and n == 42
+            events.append("call")
+            self.clock += 2
+            return self.handle
+
+        def wait(self, value):
+            assert value is self.handle
+            self.clock += 3
+            events.append("wait")
+
+        def teardown(self, data, n):
+            events.append("teardown")
+            self.clock += 100
+            del self.handle
+
+    module = SimpleNamespace(__name__="benchmarks.example", meter="unreachable")
+    bench = asv_runtime._benchmark("time_work", module, Example, Example.time_work)
+    bench.select(0)
+    bench.set_cache(cache)
+    assert events == []
+    bench.setup()
+    run = bench.time_func(meter=bench.resolve_meter())
+    assert run(3) == 15 and run(2) == 10
+    bench.teardown()
+    assert events[:2] == ["setup", "choose"]
+    events.remove("choose")
+    groups = [3, 2] if scope == "sample" else [1] * 5
+    assert events == [e for n in groups for e in ["setup", *(["call", "wait"] * n), "teardown"]]
+
+
+def test_asv_skips_before_selection_and_tears_down_on_meter_errors(suite, tmp):
+    events = tmp / "events"
+    (suite / "benchmarks" / "meters.py").write_text(
+        textwrap.dedent(f"""
+        def note(text):
+            with open({str(events)!r}, "a") as out:
+                out.write(text + " ")
+
+        class BadWait:
+            name = "lab:wait"
+            def sync(self, value):
+                note("wait")
+                raise ValueError("wait failed")
+
+        def benchx_register_meters(registry):
+            note("register")
+            registry.register(BadWait())
+
+        class Trial:
+            params = ["skip", "unknown", "failure"]
+            param_names = ["mode"]
+
+            def setup(self, mode):
+                note(mode)
+                if mode == "skip":
+                    raise NotImplementedError
+                self.meter = "lab:missing" if mode == "unknown" else "lab:wait"
+
+            def time_work(self, mode):
+                note("call")
+
+            def teardown(self, mode):
+                note("teardown")
+    """)
+    )
+    flags = ["--processes", "1", "--values", "1", "--warmups", "0"]
+    assert cli.main([*ASV, "--filter", "Trial", "--no-ingest", "--run-key", "failed", *flags]) == cli.EXIT_OK
+    found = {json.loads(p)["mode"]: d for (_, p), d in results(suite, "failed").items()}
+    assert found["'skip'"]["measurement"]["status"] == "skipped"
+    for mode, reason in [("'unknown'", "unknown meter"), ("'failure'", "wait failed")]:
+        assert found[mode]["measurement"]["reason"] == "harness.error"
+        assert reason in found[mode]["provenance"]["info"]["message"]
+    assert all("synchronization" not in d["coordinates"]["protocol"] for d in found.values())
+    assert events.read_text().split() == "skip unknown register teardown failure register call wait teardown".split()
+
+
+@pytest.mark.parametrize(
+    "timer, name",
+    [
+        ("time.perf_counter", "perf_counter"),
+        ("time.monotonic", "time.monotonic"),
+        ("time.process_time", "time.process_time"),
+        pytest.param(
+            "time.thread_time",
+            "time.thread_time",
+            marks=pytest.mark.skipif(not hasattr(time, "thread_time"), reason="no thread clock on this platform"),
+        ),
+        ("elapsed", "benchmarks.clocks.elapsed"),
+        ("Clock()", "benchmarks.clocks.Clock"),
+    ],
+)
+def test_asv_uses_the_authors_clock_with_and_without_a_meter(suite, timer, name):
+    (suite / "benchmarks" / "clocks.py").write_text(
+        textwrap.dedent(f"""
+        import time
+
+        ticks = 0
+        def elapsed():
+            return ticks
+
+        class Clock:
+            def __call__(self):
+                return ticks
+
+        class Wait:
+            name = "lab:wait"
+            def sync(self, value):
+                global ticks
+                ticks += 3
+
+        def time_work(wait):
+            global ticks
+            ticks += 2
+            return sum(range(1000))
+
+        time_work.timer = {timer}
+        time_work.params = [False, True]
+        time_work.param_names = ["wait"]
+        time_work.meter_for = lambda wait: Wait() if wait else None
+    """)
+    )
+    flags = ["--processes", "1", "--values", "2", "--loops", "3", "--warmups", "1"]
+    assert cli.main([*ASV, "--filter", "clocks", "--no-ingest", "--run-key", "clocks", *flags]) == cli.EXIT_OK
+    found = results(suite, "clocks")
+    assert len(found) == 2
+    for (_, parameters), doc in found.items():
+        wait = json.loads(parameters)["wait"] == "True"
+        assert doc["measurement"]["status"] == "success"
+        key = next(a["uri"] for a in doc["provenance"]["artifacts"] if a["kind"] == "native-output")
+        metadata = json.loads(Path(key.removeprefix("file://")).read_text())["metadata"]
+        assert metadata["benchx_timer"] == name
+        assert metadata["benchx_synchronization"] == ("per-call" if wait else "none")
+        assert metadata.get("benchx_meter") == ("lab:wait" if wait else None)
+        protocol = doc["coordinates"]["protocol"]
+        assert doc["producer"]["mapping_version"] == "asv-on-pyperf/v3"
+        assert protocol["timer"] == name
+        assert protocol["synchronization"] == metadata["benchx_synchronization"]
+        assert protocol.get("meter") == metadata.get("benchx_meter")
+        assert protocol["asv"]["benchmark_version"] and protocol["gc"] == "disabled"
+        if timer in ("elapsed", "Clock()"):
+            assert [o["value"] for o in doc["measurement"]["observations"]] == [5 if wait else 2] * 2

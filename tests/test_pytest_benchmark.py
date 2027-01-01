@@ -4,6 +4,7 @@ import json
 import os
 import re
 import textwrap
+from pathlib import Path
 
 import pytest
 
@@ -11,6 +12,7 @@ pytest.importorskip("pyperf")
 
 from benchx import bench, cli, core, harnesses
 from benchx.adapters import pytestbench
+from conftest import git
 
 CONFTEST = textwrap.dedent("""
     import pytest
@@ -306,6 +308,57 @@ def test_pedantic_setup_and_teardown_run_untimed_around_every_call(suite, capsys
     assert document["provenance"]["info"]["pytest_benchmark"]["pedantic"] == {"rounds": 3}
 
 
+COLLECTOR = textwrap.dedent("""
+    import gc
+
+    def test_plain(benchmark):
+        def f():
+            if not gc.isenabled():
+                raise RuntimeError("the collector was off")
+        benchmark(f)
+
+    def test_pedantic(benchmark):
+        def setup():
+            if not gc.isenabled():
+                raise RuntimeError("the collector was off in setup")
+            return (), {}
+
+        def f():
+            if not gc.isenabled():
+                raise RuntimeError("the collector was off")
+        benchmark.pedantic(f, setup=setup)
+""")
+
+
+def test_the_collector_is_off_while_calls_are_timed_and_on_in_setup(suite):
+    (suite / "benchmarks" / "test_bm.py").write_text(COLLECTOR)
+    assert cli.main([*PB, "--tree", str(suite), "--run-key", "gc", "--no-ingest", *FAST]) == cli.EXIT_OK
+    found = results(suite, "gc")
+    # off by default, so each function saw it off; the setup before a call saw it as found (on)
+    assert found[(f"{FILE}::test_plain", "{}")]["measurement"]["status"] == "error"
+    assert found[(f"{FILE}::test_pedantic", "{}")]["measurement"]["status"] == "error"
+    assert {d["coordinates"]["protocol"]["gc"] for d in found.values()} == {"disabled"}
+    # the call raised, not setup, which ran before it with the collector as found
+    message = found[(f"{FILE}::test_pedantic", "{}")]["provenance"]["info"]["message"]
+    assert message == "RuntimeError: the collector was off"
+
+
+def test_the_config_files_gc_enabled_leaves_the_collector_as_found(suite):
+    (suite / "benchmarks" / "test_bm.py").write_text(COLLECTOR)
+    (suite / "benchx.conf.json").write_text(
+        json.dumps(
+            {
+                "schema_version": "benchx/config/0.1.0",
+                "adapter": {"name": "pytest-benchmark", "precision": {"gc": "enabled"}},
+            }
+        )
+    )
+    assert cli.main([*PB, "--tree", str(suite), "--run-key", "gc", "--no-ingest", *FAST]) == cli.EXIT_OK
+    found = results(suite, "gc")
+    assert {d["measurement"]["status"] for d in found.values()} == {"success"}
+    assert {d["coordinates"]["protocol"]["gc"] for d in found.values()} == {"enabled"}
+
+
 def test_a_test_whose_parameters_have_the_same_repr_is_left_out(suite, capsys):
     """They would be one workload, and which pytest id each kept is no identity to keep a series by."""
     (suite / "benchmarks" / "test_bm.py").write_text(
@@ -331,10 +384,134 @@ def test_a_test_whose_parameters_have_the_same_repr_is_left_out(suite, capsys):
     assert list(results(suite, "s")) == [(f"{FILE}::test_other", "{}")]
 
 
-def test_variants_is_refused(suite, capsys):
-    argv = ["compare", str(suite), "--profile", "variants", "--adapter", "pytest-benchmark", "--suite", "benchmarks"]
-    assert cli.main([*argv, "--rounds", "1"]) == cli.EXIT_REFUSED
-    assert "does not support pytest-benchmark" in capsys.readouterr().err
+def variants_command(suite, source, path="benchmarks"):
+    (suite / FILE).write_text(textwrap.dedent(source))
+    git(suite, "init", "-q")
+    git(suite, "add", "benchmarks")
+    git(suite, "commit", "-qm", "suite")
+    target = ["compare", ".", "--profile", "variants", "--adapter", "pytest-benchmark", "--suite", path]
+    flags = ["--processes", "1", "--values", "2", "--loops", "5", "--warmups", "0"]
+    return [*target, *flags, "--rounds", "2", "--min-rounds", "2", "--run-key", "v", "--no-ingest", "--json"]
+
+
+def test_variants_infers_the_parameter_and_runs_only_the_selected_node_ids(suite, capsys):
+    argv = variants_command(
+        suite,
+        """
+        import pytest
+
+        ids = [getattr(pytest, "HIDDEN_PARAM", "first"), "a+b?", "third"]
+
+        @pytest.mark.parametrize("role", ["z", "a", "omit"], ids=ids)
+        def test_role(benchmark, role):
+            benchmark(sum, range(100))
+
+        def test_other(benchmark):
+            pytest.fail("no role")
+        """,
+        path=FILE,
+    )
+    assert cli.main([*argv, "--exclude", "third"]) == cli.EXIT_OK
+    captured = capsys.readouterr()
+    assert "varying: role (the only parameter)" in captured.err
+    assert f"not run on either side (no parameter role): {FILE}::test_other" in captured.err
+    doc = json.loads(captured.out)
+    assert not core.check(doc, "comparison-document") and not doc["failed_invariants"]
+    assert (doc["sides"]["baseline"], doc["sides"]["contender"]) == ("'z'", "'a'")
+    (unit,) = doc["units"]
+    assert unit["workload"] == {"name": f"{FILE}::test_role"}
+    assert unit["details"]["rounds"] == 2
+    # A hidden id looks like a bare name. Expanding it to every parametrization
+    # would run both sides and even bring back the excluded third value.
+    out = suite / "results" / "v"
+    measured = [json.loads(p.read_text()) for p in out.glob("*wall-time*.json")]
+    assert sorted((d["procedure"]["slot"], d["coordinates"]["workload"]["parameters"]["role"]) for d in measured) == [
+        (0, "'z'"),
+        (1, "'a'"),
+        (2, "'a'"),
+        (3, "'z'"),
+    ]
+    read = ["compare", "--run-key", "v", "--profile", "variants", "--baseline", "'z'", "--min-rounds", "2"]
+    assert cli.main([*read, "--json", "--results", str(out)]) == cli.EXIT_OK
+    assert json.loads(capsys.readouterr().out) == doc
+
+
+def test_variants_uses_fixture_values_and_keeps_other_parameters_separate(suite, capsys):
+    argv = variants_command(
+        suite,
+        """
+        import pytest
+
+        @pytest.fixture(params=["list", "tuple"], ids=["first", "second"])
+        def impl(request):
+            return {"list": list, "tuple": tuple}[request.param]
+
+        class TestCopy:
+            @pytest.mark.parametrize("n", [10, 100])
+            def test_copy(self, benchmark, impl, n):
+                benchmark(impl, range(n))
+        """,
+    )
+    assert cli.main([*argv, "--vary", "impl", "--baseline", "'tuple'"]) == cli.EXIT_OK
+    doc = json.loads(capsys.readouterr().out)
+    assert not doc["failed_invariants"] and not doc["missing"]
+    assert (doc["sides"]["baseline"], doc["sides"]["contender"]) == ("'tuple'", "'list'")
+    assert [u["workload"] for u in doc["units"]] == [
+        {"name": f"{FILE}::TestCopy::test_copy", "parameters": {"n": n}} for n in ("10", "100")
+    ]
+    assert all(u["details"]["rounds"] == 2 for u in doc["units"])
+
+
+def test_variants_uses_collected_pairs_without_filling_in_a_product(suite, capsys):
+    argv = variants_command(
+        suite,
+        """
+        import pytest
+
+        @pytest.mark.parametrize(("role", "n"), [("a", 10), ("b", 10), ("a", 20)])
+        def test_sparse(benchmark, role, n):
+            benchmark(sum, range(n))
+        """,
+    )
+    assert cli.main([*argv, "--vary", "role"]) == cli.EXIT_OK
+    doc = json.loads(capsys.readouterr().out)
+    assert not doc["failed_invariants"]
+    (unit,) = doc["units"]
+    assert unit["workload"]["parameters"] == {"n": "10"}
+    (missing,) = doc["missing"]
+    assert missing["side"] == "contender" and missing["workload"]["parameters"] == {"n": "20"}
+
+
+@pytest.mark.parametrize(
+    "flags, message",
+    [
+        ([], "several workload parameters"),
+        (["--vary", "other"], "no selected benchmark declares a parameter 'other'"),
+        (["--vary", "role"], "must take the same two values of role"),
+        (["--vary", "role", "--filter", "first"], "must take the same two values of role"),
+        (["--vary", "role", "--filter", "test_pair|first"], "must take the same two values of role"),
+        (["--vary", "role", "--exclude", "third", "--baseline", "first"], "use one of: 'a', 'b'"),
+    ],
+)
+def test_variants_refuses_invalid_selections_before_running(suite, capsys, flags, message):
+    argv = variants_command(
+        suite,
+        """
+        import pytest
+
+        @pytest.mark.parametrize("role", ["a", "b", "c"], ids=["first", "second", "third"])
+        @pytest.mark.parametrize("n", [1, 2])
+        def test_roles(benchmark, role, n):
+            pytest.fail("should not run")
+
+        @pytest.mark.parametrize("role", ["a", "b"], ids=["first", "second"])
+        def test_pair(benchmark, role):
+            pytest.fail("should not run")
+        """,
+    )
+    assert cli.main([*argv, *flags]) == cli.EXIT_REFUSED
+    assert message in capsys.readouterr().err
+    assert not (suite / "results" / "v" / "orders").exists()
 
 
 def test_the_tree(suite):
@@ -379,3 +556,193 @@ def test_runs_from_the_checkout(suite, capsys):
     assert cli.main([*PB, "--tree", str(suite), "--run-key", "w", "--no-ingest", *FAST]) == cli.EXIT_OK
     assert results(suite, "w")[(f"{FILE}::test_cwd", "{}")]["measurement"]["status"] == "success"
     assert not (suite / ".pytest_cache").exists()
+
+
+def test_xp_bench_selects_by_fixture_before_regular_and_pedantic_calls(suite):
+    # The original fixed-meter fixture still works. Install stand-ins only in the
+    # target interpreter so this exercises discovery and real pyperf workers on CPU.
+    (suite / FILE).write_text(
+        textwrap.dedent("""
+        import sys
+        from types import ModuleType, SimpleNamespace
+        import pytest
+
+        events = []
+        def ones(shape, dtype):
+            assert shape == (256, 256) and dtype == "float32"
+            events.append("prepare")
+            return object()
+
+        def matmul(x, y):
+            assert x is y
+            events.append("call")
+            return x
+
+        def current_stream():
+            assert events == ["prepare"]
+            events.append("capture")
+            return SimpleNamespace(synchronize=lambda: events.append("wait"))
+
+        for name in ["numpy", "torch", "jax.numpy", "cupy"]:
+            module = sys.modules[name] = ModuleType(name)
+            module.ones, module.matmul, module.float32 = ones, matmul, "float32"
+        jax = sys.modules["jax"] = ModuleType("jax")
+        jax.numpy = sys.modules["jax.numpy"]
+        jax.block_until_ready = lambda result: events.append("wait")
+        sys.modules["cupy"].cuda = SimpleNamespace(get_current_stream=current_stream)
+
+        @pytest.fixture(params=["numpy", "torch", "jax.numpy", "cupy"])
+        def xp(request):
+            return pytest.importorskip(request.param)
+
+        @pytest.fixture
+        def xp_bench(benchmark, xp):
+            assert not events
+            meters = {"jax.numpy": "bx:jax", "cupy": "bx:cupy"}
+            benchmark.meter = meters.get(xp.__name__)
+            return benchmark
+
+        def check(xp):
+            setup = ["prepare", "capture"] if xp.__name__ == "cupy" else ["prepare"]
+            calls = ["call", "wait"] if xp.__name__ in ("jax.numpy", "cupy") else ["call"]
+            assert events == setup + calls * 9
+
+        def test_matmul(xp, xp_bench):
+            x = xp.ones((256, 256), dtype=xp.float32)
+            assert xp_bench(xp.matmul, x, x) is x
+            check(xp)
+
+        @pytest.fixture
+        def renamed(xp_bench):
+            return xp_bench
+
+        def test_pedantic(xp, renamed):
+            x = xp.ones((256, 256), dtype=xp.float32)
+            assert renamed.pedantic(xp.matmul, args=(x, x)) is x
+            check(xp)
+    """)
+    )
+    flags = ["--processes", "1", "--values", "2", "--warmups", "1", "--loops", "3"]
+    assert cli.main([*PB, "--run-key", "xp", "--no-ingest", *flags]) == cli.EXIT_OK
+    found = results(suite, "xp")
+    names = {"numpy": None, "torch": None, "jax.numpy": "bx:jax", "cupy": "bx:cupy"}
+    for test in ("test_matmul", "test_pedantic"):
+        for xp, meter in names.items():
+            doc = found[(f"{FILE}::{test}", json.dumps({"xp": repr(xp)}))]
+            assert doc["measurement"]["status"] == "success", doc["provenance"]["info"].get("message")
+            uri = next(a["uri"] for a in doc["provenance"]["artifacts"] if a["kind"] == "native-output")
+            md = json.loads(Path(uri.removeprefix("file://")).read_text())["metadata"]
+            assert md["benchx_synchronization"] == ("per-call" if meter else "none")
+            assert md.get("benchx_meter") == meter
+            protocol = doc["coordinates"]["protocol"]
+            assert doc["producer"]["mapping_version"] == "pytest-on-pyperf/v2"
+            assert protocol["synchronization"] == md["benchx_synchronization"]
+            assert protocol.get("meter") == meter
+            assert protocol["timer"] == "perf_counter"
+            assert protocol["pytest_benchmark"]["benchmark_version"]
+
+
+def test_a_custom_meter_uses_the_test_module_and_skips_do_not_resolve(suite):
+    (suite / FILE).write_text(
+        textwrap.dedent("""
+        import pytest
+
+        events = []
+        class Wait:
+            name = "lab:wait"
+            def sync(self, value):
+                assert value == 42
+                events.append("wait")
+
+        def benchx_register_meters(registry):
+            events.append("register")
+            registry.register(Wait())
+
+        def test_registered(benchmark):
+            benchmark.meter = "lab:wait"
+            assert benchmark(lambda: 42) == 42
+            assert events == ["register", "wait", "wait"]
+
+        def test_missing(benchmark):
+            benchmark.meter = "lab:unknown"
+            pytest.importorskip("no_such_array_backend")
+            benchmark(lambda: 42)
+
+        def test_unknown(benchmark):
+            benchmark.meter = "lab:unknown"
+            benchmark(lambda: 42)
+    """)
+    )
+    flags = ["--processes", "1", "--values", "1", "--warmups", "0", "--loops", "2"]
+    assert cli.main([*PB, "--run-key", "hook", "--no-ingest", *flags]) == cli.EXIT_OK
+    found = results(suite, "hook")
+    registered = found[(f"{FILE}::test_registered", "{}")]
+    assert registered["measurement"]["status"] == "success"
+    assert registered["coordinates"]["protocol"]["meter"] == "lab:wait"
+    missing = found[(f"{FILE}::test_missing", "{}")]
+    assert missing["measurement"]["status"] == "skipped"
+    unknown = found[(f"{FILE}::test_unknown", "{}")]
+    assert unknown["measurement"]["reason"] == "harness.error"
+    assert "unknown meter" in unknown["provenance"]["info"]["message"]
+    for doc in (missing, unknown):
+        assert "synchronization" not in doc["coordinates"]["protocol"]
+
+
+def test_unversioned_test_preserves_timing_and_reports_mapping_errors_before_stderr():
+    metadata = {
+        "name": "test_case",
+        "unit": "second",
+        "benchx_synchronization": "per-call",
+        "benchx_timer": "perf_counter",
+    }
+    native = {
+        "benchx_pytest": {"benchmark": {}},
+        "metadata": metadata,
+        "benchmarks": [{"runs": [{"values": [0.1]}]}],
+    }
+    run = {"native": native, "timed_out": False, "exit_status": 0, "stderr": "benchx: unrelated message"}
+    (out,) = pytestbench.translate("test_case", ["wall-time"], run, 1)
+    assert out["measurement"] == {"status": "error", "reason": "adapter.mapping-failed"}
+    assert "benchx_meter" in out["info"]["message"]
+    assert pytestbench.case_protocol({}, run, "test_case") == {}
+    metadata["benchx_meter"] = "lab:wait"
+    assert pytestbench.case_protocol({}, run, "test_case") == {
+        "timer": "perf_counter",
+        "synchronization": "per-call",
+        "meter": "lab:wait",
+    }
+
+
+def test_array_meter_defaults_in_conftest(suite):
+    """Use the public fixture alias and real workers, with a CPU stand-in for JAX."""
+    (suite / "benchmarks" / "conftest.py").write_text(
+        "from benchx.pytest import array_meter_defaults as benchx_meter_defaults\n"
+    )
+    (suite / FILE).write_text(
+        textwrap.dedent("""
+        import sys
+        from types import SimpleNamespace
+
+        def test_wait(benchmark, monkeypatch):
+            class Array:
+                pass
+
+            waits = []
+            jax = SimpleNamespace(Array=Array, block_until_ready=waits.append)
+            monkeypatch.setitem(sys.modules, "jax", jax)
+            x = Array()
+            assert benchmark(lambda *, value: value, value=x) is x
+            assert waits == [x] * 9
+
+        def test_override(benchmark):
+            benchmark.meter = None
+            assert benchmark(abs, -1) == 1
+        """)
+    )
+    flags = ["--processes", "1", "--values", "2", "--warmups", "1", "--loops", "3"]
+    assert cli.main([*PB, "--run-key", "arrays", "--no-ingest", *flags]) == cli.EXIT_OK
+    found = results(suite, "arrays")
+    for test, meter in (("test_wait", "bx:jax"), ("test_override", None)):
+        doc = found[(f"{FILE}::{test}", "{}")]
+        assert doc["measurement"]["status"] == "success", doc["provenance"]["info"].get("message")
+        assert doc["coordinates"]["protocol"].get("meter") == meter

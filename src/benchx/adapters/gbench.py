@@ -84,6 +84,8 @@ def protocol(precision: dict) -> tuple[dict, list[str]]:
         problems.append("google-benchmark warmup is time-based only, not count-based")
     elif warmup["mode"] != "none":
         problems.append(f"unknown warmup mode: {warmup['mode']}")
+    if "gc" in precision:
+        problems.append("google-benchmark has no garbage collector: precision.gc is for pyperf and asv")
     if problems:
         raise Unsupported(*problems)
     return applied, flags

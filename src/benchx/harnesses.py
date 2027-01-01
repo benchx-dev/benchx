@@ -14,6 +14,8 @@ Each harness has
                             file's precision over its defaults
     describe_precision(precision, config_path) -> that precision in a few words
     suite_entry(suite, filter) -> one `suites[]` entry
+    variant_filter(cases, runnable) -> the filter selecting one side's collected
+                            cases, for adapters with structured workload parameters
     BARE_PATH_KIND          what a bare path names for this harness: a `build`
                             directory or a `working_tree`
     ARGUMENTS               the regex of what may follow a case name: one combination of
@@ -26,6 +28,7 @@ Each harness has
 import re
 
 from . import adapters, config, core
+from .adapters import benchx_params
 from .errors import SessionError
 
 PARENTHESIZED = r"(\(.*\))?"  # `name(p0, p1)`, as pyperf and asv name a parametrized benchmark's cases
@@ -129,6 +132,14 @@ class Pyperf(Harness):
     DEFAULT_PROCESSES: int = adapters.pyperf.DEFAULTS["processes"]
     DEFAULT_VALUES: int = adapters.pyperf.DEFAULTS["values"]
 
+    def variant_filter(self, cases: list[str], runnable: dict) -> str | None:
+        """One side of a variants comparison. pyperf and ASV filter on name(p0, p1)."""
+        names = []
+        for case in cases:
+            name, index = runnable["cases"][case]
+            names.append(benchx_params.search_name(name, runnable["benchmarks"][name]["params"], index))
+        return exact_filter(names, self.ARGUMENTS)
+
     def _precision_from(self, processes=None, values=None, min_time=None, loops=None, warmups=None) -> dict:
         if min_time is not None and loops is not None:
             raise SessionError("--min-time and --loops both set calibration; give one")
@@ -176,6 +187,10 @@ class PytestBenchmark(Pyperf):
     ARGUMENTS = r"(::.*|\[.*\])?"
     # Every pyperf worker is a pytest session of its own, which imports the conftest.py and the project again.
     DEFAULT_CASE_TIMEOUT_S: float = 600
+
+    def variant_filter(self, cases: list[str], runnable: dict) -> str | None:
+        """Match complete collected node ids. A hidden id can look like a bare test name."""
+        return exact_filter(cases)
 
 
 GOOGLE_BENCHMARK = GoogleBenchmark()

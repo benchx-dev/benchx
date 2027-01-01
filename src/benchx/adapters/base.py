@@ -28,7 +28,9 @@ Driving half (harness-adapter.md §5)
                               never raises for harness failures, which become results.
                               The record may carry `artifacts`, a list of
                               (kind, media_type, path) the runner records beside
-                              stdout, stderr and the native file
+                              stdout, stderr and the native file. An adapter may
+                              report `resource_selection` when its harness identifies
+                              the resource used for this case.
 
 Translating half (harness-adapter.md §6)
     attempted(applied)        -> the repetitions the protocol asked for, the denominator
@@ -54,11 +56,10 @@ Optional hooks (the runner calls them when present)
                               when the harness has structured parameters (ASV's
                               params). Without it the case is the name. The
                               parameters join the order's environment variables
-                              in `workload.parameters`. An adapter whose
-                              benchmarks take asv-style `params` uses
-                              `parametrized_workload` (see there for what its
-                              `runnable` holds; `bx compare --profile variants`
-                              splits cases by it).
+                              in `workload.parameters`. `bx compare --profile
+                              variants` groups cases by these same parameters.
+                              Adapters with asv-style `params` share the
+                              `parametrized_workload` implementation below.
     case_protocol(applied, run, case) -> the protocol this case ran under, for a
                               harness whose benchmarks declare their own precision
                               (ASV's number, repeat, warmup_time). Without it every

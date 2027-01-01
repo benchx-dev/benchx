@@ -16,6 +16,11 @@ Supported, once per test as in pytest-benchmark: `benchmark(fn, *args, **kwargs)
 around every call, outside the timing. pedantic's `rounds`, `warmup_rounds` and `iterations`
 are not applied: precision is the work order's; those given other than pytest-benchmark's
 defaults are recorded (`run_case`'s `facts`). `benchmark.weave` fails the case.
+
+The calls are timed by `benchx_params.timed_loop`, the loop of the pyperf and asv adapters: the
+garbage collector is off while they run unless the order's `precision.gc` is "enabled"
+(`keep_gc`); pytest-benchmark's own `disable_gc` is not read. What the function last returned
+is what `benchmark(...)` returns.
 """
 
 import importlib.util
@@ -23,6 +28,7 @@ import json
 import os
 import sys
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -150,30 +156,62 @@ def list_suite(root, suite) -> dict:
 class Fixture:
     """The `benchmark` fixture: calling it times the function with pyperf, in this worker."""
 
-    def __init__(self, runner, case, node):
-        self._runner, self._case, self._value, self.used, self.done = runner, case, None, False, False
+    def __init__(self, runner, case, node, keep_gc=False, *, defaults=None):
+        self._runner, self._case, self.used, self.done = runner, case, False, False
+        self._keep_gc = keep_gc
+        self._module = node.module
+        # Only assigned attributes participate in lookup. The public getters also return None when unset.
+        self._local = SimpleNamespace()
+        self._defaults = defaults if defaults is not None else SimpleNamespace()
         self.requested = {}  # pedantic's precision, where it differs from pytest-benchmark's defaults
         self.name, self.group, self.extra_info, self.disabled = node.name, None, {}, False
 
-    def _time(self, time_func):
-        """Hand `time_func` to pyperf; what the function last returned, which pytest-benchmark returns."""
+    @property
+    def meter(self):
+        return getattr(self._local, "meter", None)
+
+    @meter.setter
+    def meter(self, choice):
+        if self.used:
+            raise RuntimeError("set benchmark.meter before calling benchmark or benchmark.pedantic")
+        self._local.meter = choice
+
+    @property
+    def meter_for(self):
+        return getattr(self._local, "meter_for", None)
+
+    @meter_for.setter
+    def meter_for(self, selector):
+        if self.used:
+            raise RuntimeError("set benchmark.meter_for before calling benchmark or benchmark.pedantic")
+        self._local.meter_for = selector
+
+    def _start(self, args, kwargs, setup=None):
+        """Freeze the fixture's choice before making any timing callbacks."""
         if self.used:
             raise RuntimeError("the benchmark fixture can only be used once per test")
         self.used = True
+        choice, selector = params_.meter_declaration((self._local, self._defaults))
+        if selector is not None:
+            if setup is not None and not (args or kwargs):
+                raise ValueError(
+                    "pedantic setup without fixed arguments requires an explicit benchmark.meter (use None for no wait)"
+                )
+            choice = selector(tuple(args), dict(kwargs))
+        meter = params_.resolve_meter(choice, self._module)
+        self._runner.metadata.update(params_.timing_metadata(meter))
+        return meter
+
+    def _time(self, time_func):
+        """Hand `time_func` to pyperf; what the function last returned (`time_func.last`), which
+        pytest-benchmark returns."""
         self._runner.bench_time_func(self._case, time_func)
         self.done = True  # not before: a skip raised in the function leaves pyperf with nothing timed
-        return self._value
+        return time_func.last
 
     def __call__(self, function, /, *args, **kwargs):
-        def time_func(loops):
-            start = time.perf_counter()
-            for _ in range(loops):
-                value = function(*args, **kwargs)
-            elapsed = time.perf_counter() - start
-            self._value = value  # outside the timing
-            return elapsed
-
-        return self._time(time_func)
+        meter = self._start(args, kwargs)
+        return self._time(params_.timed_loop(function, args, keep_gc=self._keep_gc, kwargs=kwargs, meter=meter))
 
     def pedantic(
         self, target, args=(), kwargs=None, setup=None, teardown=None, rounds=1, warmup_rounds=0, iterations=1
@@ -186,6 +224,7 @@ class Fixture:
         kwargs = kwargs or {}
         if setup is None and teardown is None:
             return self(target, *args, **kwargs)
+        meter = self._start(args, kwargs, setup)
         # pyperf grows `loops` until what time_func returns reaches its min_time: in its calibrating
         # workers, whose values are not kept, setup and teardown count too, or a slow setup around a
         # fast call would run for hours.
@@ -198,12 +237,13 @@ class Fixture:
                 if made and (args or kwargs):  # as pytest-benchmark does
                     raise TypeError("Can't use `args` or `kwargs` if `setup` returns the arguments.")
                 call_args, call_kwargs = made if made else (args, kwargs)
-                start = time.perf_counter()
-                value = target(*call_args, **call_kwargs)
-                total += time.perf_counter() - start
-                if teardown is not None:
-                    teardown(*call_args, **call_kwargs)
-            self._value = value
+                timed = params_.timed_loop(target, call_args, keep_gc=self._keep_gc, kwargs=call_kwargs, meter=meter)
+                try:
+                    total += timed(1)  # not around setup and teardown
+                finally:
+                    if teardown is not None:
+                        teardown(*call_args, **call_kwargs)
+            time_func.last = timed.last
             return time.perf_counter() - started if calibrating else total
 
         return self._time(time_func)
@@ -221,13 +261,17 @@ class Fixture:
 class Worker:
     """Runs the one test that is the case; the fixture hands its function to pyperf."""
 
-    def __init__(self, runner, case, skipped_path):
-        self.runner, self.case, self.skipped_path = runner, case, skipped_path
+    def __init__(self, runner, case, skipped_path, keep_gc=False):
+        self.runner, self.case, self.skipped_path, self.keep_gc = runner, case, skipped_path, keep_gc
         self.fixture, self.outcome, self.selected, self.message = None, None, 0, None
 
+    @pytest.fixture
+    def benchx_meter_defaults(self):
+        return SimpleNamespace()
+
     @pytest.fixture(name=FIXTURE)
-    def benchmark(self, request):
-        self.fixture = Fixture(self.runner, self.case, request.node)
+    def benchmark(self, request, benchx_meter_defaults):
+        self.fixture = Fixture(self.runner, self.case, request.node, self.keep_gc, defaults=benchx_meter_defaults)
         return self.fixture
 
     def pytest_collection_modifyitems(self, session, config, items):
@@ -270,11 +314,12 @@ class Worker:
             self.message = (message.splitlines() or ["the test failed"])[0]
 
 
-def run_case(runner, root, case, skipped_path, facts=None) -> int:
+def run_case(runner, root, case, skipped_path, facts=None, keep_gc=False) -> int:
     """The exit status of the worker: 0 when the case was timed or skipped itself. Otherwise the
     reason is the line on stderr that the adapter's `translate` reports (`pytestbench.MESSAGE`);
-    pytest's own report went to stdout. pedantic's requested precision, if any, goes into `facts`."""
-    worker = Worker(runner, case, skipped_path)
+    pytest's own report went to stdout. pedantic's requested precision, if any, goes into `facts`.
+    The collector is off while calls are timed unless `keep_gc`."""
+    worker = Worker(runner, case, skipped_path, keep_gc)
     # Only the case's file is collected; another test's collection error in it does not stop the session.
     # -s: what the benchmark prints, and pyperf's --verbose lines, reach the worker's own stdout
     code = run_pytest(root, case.split("::")[0], worker, "-s")

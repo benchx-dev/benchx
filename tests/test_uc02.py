@@ -14,6 +14,7 @@ import pytest
 pytest.importorskip("pyperf")
 
 from benchx import cli, core
+from benchx.adapters import pyperf
 from conftest import git
 
 RUN = "uc02"
@@ -269,6 +270,35 @@ def test_measure_mode_runs_the_loop_in_one_command_and_equals_read_mode(tree, ca
     # What the session stored compares to the same document when read back (criterion 8).
     code, again, _ = compare(capsys)
     assert code == cli.EXIT_OK and again == doc
+
+
+def test_meter_and_resource_caveats_survive_json_and_stored_replay(tmp, monkeypatch, capsys):
+    source = ONE_PARAMETER + textwrap.dedent("""
+        from types import SimpleNamespace
+        wait = SimpleNamespace(name="lab:wait", sync=lambda value: None)
+        bench_truncate.meter_for = lambda role: wait if role == "variant" else None
+    """)
+    tree = make_tree(tmp / "tree", {"mod.py": source})
+    monkeypatch.chdir(tree)
+    run_case = pyperf.run_case
+
+    def report(runnable, case, *args, **kwargs):
+        run = run_case(runnable, case, *args, **kwargs)
+        if case == "bench_truncate-1":
+            run["resource_selection"] = {"gpu_index": 1}
+        return run
+
+    monkeypatch.setattr(pyperf, "run_case", report)
+    code, doc, _ = measure(capsys, "--processes", "1")
+    assert code == cli.EXIT_OK and core.check(doc, "comparison-document") == []
+    assert not doc["failed_invariants"] and not doc["local_only"]
+    (unit,) = doc["units"]
+    meters, resources = unit["caveats"]
+    assert "baseline none" in meters and "lab:wait" in meters and "per-call" in meters
+    assert "baseline unreported" in resources and "gpu_index" in resources
+    for flags in ([], ["--results", str(tree / "results" / RUN)]):
+        code, replay, _ = compare(capsys, *flags)
+        assert code == cli.EXIT_OK and replay == doc
 
 
 def test_measure_mode_takes_the_baseline_value(tree, capsys):
