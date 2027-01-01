@@ -301,7 +301,7 @@ deployments without changing benchx itself:
    contender revisions require different dependency sets on an ephemeral
    instance, the setup takes the cross-environment shape of
    [UC-04](../use-cases/UC-04-cross-env.md) (cf. the
-   [`pandas-asv`](https://github.com/benchx-dev/benchx_examples/tree/main/examples/pandas-asv)
+   [`pandas-asv`](https://github.com/benchx-dev/benchx/tree/main/examples/pandas-asv)
    example, which prepares both environments up front and alternates `bx bench`
    rounds under a shared `--run-key`). What remains open for CI is how a CI
    workbench should budget the setup/build cost of two distinct environments

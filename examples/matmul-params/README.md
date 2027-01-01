@@ -315,5 +315,4 @@ For the *variants* comparison it is indeed unnecessary. However, `benchx` suppor
 `revisions` (where you run comparisons across the history of a project) and `environments` (where you hand
 `bx compare` two prepared virtual environments). These kinds of tasks involve building the project or activating
 environments---and `benchx` does not do either. This is where the read mode comparisons come in handy. See the
-[`pandas-asv` worked example](https://github.com/benchx-dev/benchx_examples/tree/main/examples/pandas-asv) for an
-end-to-end demo.
+[`pandas-asv` worked example](https://benchx.dev/examples/pandas-asv/) for an end-to-end demo.

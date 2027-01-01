@@ -84,8 +84,7 @@ def _collect(spec, cwd, env) -> tuple[dict | None, str | None]:
     )
     failed = status is None or status != 0
     log.harness_output(logger, f"collector {name}", "stderr", stderr, failed=failed)
-    if failed:  # on success stdout is the facts, which are kept as the collector-output artifact
-        log.harness_output(logger, f"collector {name}", "stdout", stdout, failed=True)
+    log.harness_output(logger, f"collector {name}", "stdout", stdout, failed=failed)  # on success: the facts
     if status is None:
         return None, f"timed out after {limit:g} s"
     if status != 0:
@@ -120,10 +119,11 @@ def run_all(specs, *, declared, cwd, env, artifacts_dir, taken=()) -> Collected:
                 "collector %s failed: %s", name, why
             )  # even when it only warns: the reason is lost otherwise
         else:
-            logger.info("collector %d/%d %s: ok, %.1f s", number, len(specs), name, took)
             digest = core.sha256_hex(core.canonical(facts))
             path = Path(artifacts_dir) / f"collector-{name}.json"
             path.write_bytes(core.pretty(facts))
+            logger.debug("collector %s: facts in %s", name, path.resolve())
+            logger.info("collector %d/%d %s: ok, %.1f s", number, len(specs), name, took)
             out.artifacts.append(("collector-output", "application/json", path))
             summary = facts.get("summary") if isinstance(facts.get("summary"), dict) else {}
             out.system[name] = {**summary, "sha256": digest}
