@@ -67,6 +67,24 @@ def test_what_is_not_the_function_is_not_in_its_version(tmp_path):
     assert version(tmp_path, helper.format(value=1)) == version(tmp_path, helper.format(value=2))  # a limit, as in asv
 
 
+def test_without_decorators_the_marks_are_not_in_the_version(tmp_path):
+    """pytest's: a `parametrize` list is the workload's, not the code's. asv's hash keeps decorators."""
+    mark = "def mark(*values):\n    return lambda f: f\n\n"
+    one, two = (load(tmp_path, f"{mark}@mark(\n    {values},\n)\n{SOURCE}\n") for values in ("1, 2", "1, 2, 3"))
+    assert params.source_version(one, decorators=False) == params.source_version(two, decorators=False)
+    assert params.source_version(one, decorators=False) == version(tmp_path, SOURCE + "\n")
+    assert params.source_version(one) != params.source_version(two)
+
+
+def test_without_decorators_a_method_with_an_unindented_string_has_a_version(tmp_path):
+    """Its lines do not dedent, so a parse of them would fail: the lines from `def` are hashed."""
+    method = '    def f(self):\n        s = """\nx"""'
+    f = load(tmp_path, f"def mark(f):\n    return f\n\nclass C:\n    @mark\n{method}\n", "C").f
+    assert params.source_version(f, decorators=False) == hashlib.sha256(method.encode()).hexdigest()
+    lambda_ = "f = lambda: 1\n"  # no `def`: all its lines
+    assert params.source_version(load(tmp_path, lambda_), decorators=False) == version(tmp_path, lambda_)
+
+
 def test_an_explicit_version_wins(tmp_path):
     f = load(tmp_path, SOURCE + "\n")
     f.version = 3

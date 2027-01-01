@@ -33,7 +33,7 @@ import hashlib
 import json
 import logging
 import shutil
-import subprocess
+import tempfile
 import tomllib
 from pathlib import Path
 
@@ -42,17 +42,17 @@ from . import benchx_params
 from .base import (
     Unsupported,
     check_filter,
-    kill_group,
+    copy_runtime,
     last_json,
     name_only_note,
     no_cases,
-    note_case,
     note_case_ended,
     note_cases,
     note_parameters,
     parametrized_workload,
+    read_json,
     run_bounded,
-    stop_group,
+    run_case_process,
 )
 
 logger = logging.getLogger(__name__)
@@ -339,6 +339,87 @@ runner.bench_func({case!r}, func, *args)
 """
 
 
+def run_driver(
+    name,
+    runtime,
+    template,
+    fields,
+    sidecar,
+    *,
+    runnable,
+    case,
+    flags,
+    env,
+    env_names,
+    timeout,
+    native_path,
+    harness_verbosity=0,
+    cwd=None,
+) -> dict:
+    """A `run_case` for a standalone runtime (asv's, pytest's): the runtime copied beside the native
+    output, `template` (a driver that loads it) formatted with `fields` and the paths it writes to,
+    and run under pyperf with `flags`, in `cwd` (default: a scratch directory). The case's facts,
+    with `sidecar`, are kept as `{stem}.{name}.json` and in the native output under `benchx_{name}`.
+    Never raises for harness failures, which become results."""
+    stem = native_path.name.removesuffix(".native.json")
+    driver = native_path.with_name(f"{stem}.driver.py")
+    worker_env = native_path.with_name(f"{stem}.worker-env.json")
+    sidecar_path = native_path.with_name(f"{stem}.{name}.json")
+    runtime = copy_runtime(runtime, native_path.parent)
+    for stale in (native_path, worker_env, sidecar_path):
+        stale.unlink(missing_ok=True)
+    with tempfile.TemporaryDirectory() as scratch:
+        skipped, facts = Path(scratch, "skipped.json"), Path(scratch, "facts.json")
+        driver.write_text(
+            template.format(
+                **fields,
+                runtime=str(runtime.resolve()),
+                digest_key=ENV_DIGEST_KEY,
+                worker_env=str(worker_env.resolve()),
+                env_names=list(env_names),
+                case=case,
+                skipped=str(skipped),
+                facts=str(facts),
+                project=runnable["project"] or "",
+            )
+        )
+        args = [
+            runnable["python"],
+            str(driver.resolve()),
+            *flags,
+            *(["--verbose"] if harness_verbosity else []),  # the workers are pyperf's: its --verbose
+            "-o",
+            str(native_path.resolve()),
+        ]
+        stdout, stderr, status = run_case_process(logger, args, env=env, cwd=cwd or scratch, timeout=timeout)
+        skip = read_json(skipped)
+        observed = read_json(facts) or {}
+    native = read_json(native_path)
+    note_case_ended(logger, status, timeout, native_path, parsed=native is not None, skipped=skip is not None)
+    if native is not None:
+        native_path.write_text(json.dumps(native, indent=1) + "\n")
+    case_info = {**sidecar, "case": case, "skipped": skip, **observed}
+    sidecar_path.write_text(json.dumps(case_info, indent=1) + "\n")
+    artifacts = [
+        ("driver", "text/x-python", driver),
+        (f"{name}-runtime", "text/x-python", runtime),
+        ("params-helper", "text/x-python", native_path.with_name(PARAMS.name)),
+        (f"{name}-case", "application/json", sidecar_path),
+    ]
+    if worker_env.exists():
+        artifacts.append(("worker-environment", "application/json", worker_env))
+    return {
+        "exit_status": status,
+        "timed_out": status is None,
+        "stdout": stdout,
+        "stderr": stderr,
+        "native": {**(native or {"benchmarks": []}), f"benchx_{name}": case_info},
+        "artifacts": artifacts,
+        "worker_env": read_json(worker_env),
+        "passed_env_digest": env_digest(env),
+    }
+
+
 def run_case(runnable, case, flags, env, timeout, native_path, env_names=None, harness_verbosity=0) -> dict:
     """Run one case; never raises for harness failures, which become results. A `harness_verbosity` above 0
     asks pyperf for `--verbose`: its workers then print a line after every value they measure."""
@@ -378,55 +459,23 @@ def run_case(runnable, case, flags, env, timeout, native_path, env_names=None, h
         "-o",
         str(native_path.resolve()),
     ]
-    # Its own process group, so a timeout takes the workers down with the manager.
-    note_case(logger, args, cwd=runnable["root"], timeout=timeout)
-    proc = subprocess.Popen(
-        args,
-        env=env,
-        cwd=runnable["root"],
-        text=True,
-        start_new_session=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
-    try:
-        stdout, stderr = proc.communicate(timeout=timeout)
-        status = proc.returncode
-    except subprocess.TimeoutExpired:
-        stdout, stderr = kill_group(proc)
-        status = None
-    except KeyboardInterrupt:
-        stop_group(proc)  # the group is a session of its own: the terminal's Ctrl-C did not reach it
-        raise
-    native = None
-    if native_path.exists():
-        try:
-            native = json.loads(native_path.read_text())
-            native_path.write_text(json.dumps(native, indent=1) + "\n")
-        except ValueError:
-            native = None
+    stdout, stderr, status = run_case_process(logger, args, env=env, cwd=runnable["root"], timeout=timeout)
+    native = read_json(native_path)
+    if native is not None:
+        native_path.write_text(json.dumps(native, indent=1) + "\n")
     note_case_ended(logger, status, timeout, native_path, parsed=native is not None)
-    captured = None
-    if worker_env.exists():
-        try:
-            captured = json.loads(worker_env.read_text())
-        except ValueError:
-            captured = None
+    captured = read_json(worker_env)
     artifacts = [("driver", "text/x-python", driver), ("params-helper", "text/x-python", params)]
     if worker_env.exists():
         artifacts.append(("worker-environment", "application/json", worker_env))
-    observed = {}
+    observed = read_json(facts) or {}
     if facts.exists():
         artifacts.append(("installed-project", "application/json", facts))
-        try:
-            observed = json.loads(facts.read_text())
-        except ValueError:
-            observed = {}
     return {
         "exit_status": status,
         "timed_out": status is None,
-        "stdout": stdout or "",
-        "stderr": stderr or "",
+        "stdout": stdout,
+        "stderr": stderr,
         "native": {**native, "benchx_pyperf": observed} if native is not None and observed else native,
         "artifacts": artifacts,
         "worker_env": captured,
@@ -506,6 +555,19 @@ def _benchmark(native: dict | None, case: str) -> dict | None:
 
 def _runs(native: dict, benchmark: dict) -> list[tuple[dict, dict]]:
     return [(run, _effective(native, benchmark, run)) for run in benchmark.get("runs", [])]
+
+
+def skipped(quantities: list[str], reason: str, attempted: int) -> list[dict]:
+    """A case its benchmark skipped (asv's NotImplementedError, pytest.skip): one output per quantity."""
+    return [
+        {
+            "quantity": QUANTITIES[name][1],
+            "measurement": {"status": "skipped", "reason": "harness.skipped"},
+            "procedure": {"attempted_repetitions": attempted, "completed_repetitions": 0},
+            "info": {"message": reason},
+        }
+        for name in quantities
+    ]
 
 
 def translate(case: str, quantities: list[str], run: dict, attempted: int) -> list[dict]:

@@ -1,0 +1,381 @@
+"""`bx bench --adapter pytest-benchmark`: tests in pytest-benchmark's language, run by pytest, timed by pyperf (#88)."""
+
+import json
+import os
+import re
+import textwrap
+
+import pytest
+
+pytest.importorskip("pyperf")
+
+from benchx import bench, cli, core, harnesses
+from benchx.adapters import pytestbench
+
+CONFTEST = textwrap.dedent("""
+    import pytest
+
+    @pytest.fixture
+    def data():
+        return list(range(200))[::-1]
+""")
+SUITE = textwrap.dedent("""
+    import pytest
+
+    @pytest.mark.parametrize("n", [10, 100])
+    def test_sorted(benchmark, n):
+        result = benchmark(sorted, list(range(n))[::-1])
+        assert result[0] == 0  # benchmark(...) returns what the function returned
+
+    def test_fixture(benchmark, data):
+        benchmark(sorted, data)
+
+    @pytest.mark.benchmark(min_rounds=5)
+    def test_skip(benchmark):
+        pytest.skip("not today")
+
+    def test_fails(benchmark):
+        benchmark(lambda: 1)
+        assert False, "boom"
+
+    def test_pedantic(benchmark):
+        assert benchmark.pedantic(sorted, args=([3, 2, 1],), rounds=1) == [1, 2, 3]
+
+    def test_weave(benchmark):
+        benchmark.weave(sorted)
+
+    def test_never(benchmark):
+        pass
+
+    def test_stats(benchmark):
+        benchmark(sorted, [])
+        benchmark.stats
+
+    def test_unknown(benchmark, no_such_fixture):
+        pass
+
+    def test_plain():
+        pass
+""")
+PB = ["bench", "benchmarks", "--adapter", "pytest-benchmark", "--no-project"]
+FAST = ["--processes", "2", "--values", "2", "--warmups", "0", "--min-time", "0.001"]
+FILE = "benchmarks/test_bm.py"
+
+
+@pytest.fixture
+def suite(tmp, monkeypatch):
+    root = tmp / "proj"
+    (root / "benchmarks").mkdir(parents=True)
+    (root / "benchmarks" / "conftest.py").write_text(CONFTEST)
+    (root / "benchmarks" / "test_bm.py").write_text(SUITE)
+    monkeypatch.chdir(root)
+    return root
+
+
+def results(root, run_key):
+    """(workload name, parameters) -> result, without the runner's load-average siblings."""
+    return {
+        (
+            d["coordinates"]["workload"]["name"],
+            json.dumps(d["coordinates"]["workload"].get("parameters", {}), sort_keys=True),
+        ): d
+        for d in (json.loads(p.read_text()) for p in (root / "results" / run_key).glob("*.json"))
+        if d.get("schema_version") != "benchx/work-order/0.1.0" and d["measurement"].get("kind") != "condition"
+    }
+
+
+def test_registered_and_timed_as_pyperf():
+    assert harnesses.get("pytest-benchmark") is harnesses.PYTEST_BENCHMARK
+    assert harnesses.same_family("pytest-benchmark", "pyperf")
+    assert harnesses.PYTEST_BENCHMARK.precision(None) == pytestbench.default_precision()
+
+
+def test_exact_names_take_parametrizations():
+    pattern = harnesses.exact_filter([f"{FILE}::test_sorted"], harnesses.PYTEST_BENCHMARK.ARGUMENTS)
+    assert re.search(pattern, f"{FILE}::test_sorted[10]")
+    assert re.search(pattern, f"{FILE}::test_sorted")
+    assert not re.search(pattern, f"{FILE}::test_sorted_fast")
+    assert not re.search(pattern, f"{FILE}::test_sorted(10)")
+    pattern = harnesses.exact_filter([f"{FILE}::TestSort"], harnesses.PYTEST_BENCHMARK.ARGUMENTS)
+    assert re.search(pattern, f"{FILE}::TestSort::test_m[1]")
+    assert not re.search(pattern, f"{FILE}::TestSortFast::test_m")
+
+
+def test_tests_target(suite, tmp):
+    assert bench.tests_target(suite / "benchmarks" / "test_bm.py", tree=suite) == (str(suite), FILE)
+    assert bench.tests_target(suite / "benchmarks", tree=suite) == (str(suite), "benchmarks")
+    with pytest.raises(bench.SessionError, match="no such test file"):
+        bench.tests_target(tmp / "missing")
+    with pytest.raises(bench.SessionError, match="not inside the tree"):
+        bench.tests_target(suite / "benchmarks", tree=tmp / "elsewhere")
+
+
+def test_runs_every_benchmark_test(suite, capsys):
+    assert cli.main([*PB, "--tree", str(suite), "--run-key", "all", "--no-ingest", *FAST]) == cli.EXIT_OK
+    capsys.readouterr()
+    found = results(suite, "all")
+    for document in found.values():
+        assert core.check(document, "measurement-result") == []
+    # The test without the benchmark fixture is not a case.
+    assert {name for name, _ in found} == {
+        f"{FILE}::test_{name}"
+        for name in ("sorted", "fixture", "skip", "fails", "pedantic", "weave", "never", "stats", "unknown")
+    }
+    # One case per parametrization; the workload name is the node id without its [...].
+    sorted_ = {k[1]: d for k, d in found.items() if k[0] == f"{FILE}::test_sorted"}
+    assert sorted(sorted_) == [json.dumps({"n": "10"}), json.dumps({"n": "100"})]
+    one = sorted_[json.dumps({"n": "10"})]
+    assert one["measurement"]["status"] == "success"
+    assert len(one["measurement"]["observations"]) == 4
+    protocol = one["coordinates"]["protocol"]
+    assert protocol["harness"]["name"] == "pyperf"
+    assert protocol["repetitions"]["levels"] == [{"unit": "process", "n": 2}, {"unit": "value", "n": 2}]
+    assert protocol["pytest_benchmark"]["benchmark_version"]
+    assert {"driver", "pytest-runtime", "params-helper", "pytest-case"} <= {
+        a["kind"] for a in one["provenance"]["artifacts"]
+    }
+    # A conftest fixture reached the test.
+    assert found[(f"{FILE}::test_fixture", "{}")]["measurement"]["status"] == "success"
+
+    def outcome(name):
+        document = found[(f"{FILE}::test_{name}", "{}")]
+        measurement = document["measurement"]
+        return measurement["status"], measurement.get("reason"), document["provenance"]["info"].get("message", "")
+
+    assert outcome("skip") == ("skipped", "harness.skipped", "Skipped: not today")
+    status, reason, message = outcome("fails")
+    assert (status, reason) == ("error", "harness.error") and message.startswith("AssertionError: boom")
+    assert outcome("pedantic")[0] == "success"
+    status, reason, message = outcome("weave")
+    assert status == "error" and message.startswith("NotImplementedError: benchx does not run benchmark.weave")
+    status, reason, message = outcome("never")
+    assert status == "error" and "never calls it" in message
+    status, reason, message = outcome("stats")
+    assert status == "error" and "no 'stats'" in message
+    assert outcome("unknown") == ("error", "harness.error", "fixture 'no_such_fixture' not found")
+    # The marker's settings are recorded, not applied.
+    skip = found[(f"{FILE}::test_skip", "{}")]
+    assert skip["provenance"]["info"]["pytest_benchmark"]["declared"] == {"min_rounds": 5}
+
+
+def test_filter_and_case_names(suite, capsys, monkeypatch):
+    assert (
+        cli.main(
+            [
+                *PB,
+                "--tree",
+                str(suite),
+                "--filter",
+                "test_sorted",
+                "--exclude",
+                r"\[100\]",
+                "--run-key",
+                "f",
+                "--no-ingest",
+                *FAST,
+            ]
+        )
+        == cli.EXIT_OK
+    )
+    assert list(results(suite, "f")) == [(f"{FILE}::test_sorted", json.dumps({"n": "10"}))]
+    names = [f"{FILE}::test_sorted", f"{FILE}::test_fixture"]
+    assert cli.main([*PB, *names, "--tree", str(suite), "--run-key", "n", "--no-ingest", *FAST]) == cli.EXIT_OK
+    assert sorted(results(suite, "n")) == [
+        (f"{FILE}::test_fixture", "{}"),
+        (f"{FILE}::test_sorted", json.dumps({"n": "10"})),
+        (f"{FILE}::test_sorted", json.dumps({"n": "100"})),
+    ]
+    # pytest's FILE::TEST as the path, from a directory below the tree.
+    monkeypatch.chdir(suite / "benchmarks")
+    argv = [
+        "bench",
+        "test_bm.py::test_sorted[100]",
+        "--adapter",
+        "pytest-benchmark",
+        "--no-project",
+        "--tree",
+        str(suite),
+    ]
+    assert cli.main([*argv, "--run-key", "p", "--out", str(suite / "results" / "p"), "--no-ingest", *FAST]) == 0
+    assert list(results(suite, "p")) == [(f"{FILE}::test_sorted", json.dumps({"n": "100"}))]
+
+
+def test_no_benchmark_tests_is_refused(suite, capsys):
+    (suite / "benchmarks" / "test_bm.py").write_text("def test_plain():\n    pass\n")
+    assert cli.main([*PB, "--tree", str(suite), "--no-ingest", *FAST]) == cli.EXIT_REFUSED
+    assert "none requests the benchmark fixture" in capsys.readouterr().err
+
+
+def test_the_projects_pytest_configuration_is_not_read(suite, capsys):
+    """Its addopts would make the run another one: here, options pytest rejects, a cache, xdist's workers."""
+    (suite / "pyproject.toml").write_text('[tool.pytest.ini_options]\naddopts = "--no-such-option --ff -n 2"\n')
+    assert (
+        cli.main([*PB, "--tree", str(suite), "--filter", "fixture", "--run-key", "c", "--no-ingest", *FAST])
+        == cli.EXIT_OK
+    )
+    assert results(suite, "c")[(f"{FILE}::test_fixture", "{}")]["measurement"]["status"] == "success"
+    assert not (suite / ".pytest_cache").exists()
+
+
+def test_an_internal_error_is_refused_with_its_exception(suite, capsys):
+    with open(suite / "benchmarks" / "conftest.py", "a") as f:
+        f.write("\ndef pytest_collection_modifyitems(items):\n    raise ValueError('boom')\n")
+    assert cli.main([*PB, "--tree", str(suite), "--no-ingest", *FAST]) == cli.EXIT_REFUSED
+    assert "(exit 3): ValueError: boom" in capsys.readouterr().err
+
+
+def test_a_conftest_that_fails_to_import_is_refused(suite, capsys):
+    (suite / "benchmarks" / "conftest.py").write_text("import no_such_module\n")
+    assert cli.main([*PB, "--tree", str(suite), "--no-ingest", *FAST]) == cli.EXIT_REFUSED
+    assert "(exit 4): ModuleNotFoundError: No module named 'no_such_module'" in capsys.readouterr().err
+
+
+def test_a_conftest_that_implements_pytest_benchmarks_hooks_is_refused(suite, capsys):
+    """pytest-benchmark is not loaded, so pytest does not know its hooks."""
+    with open(suite / "benchmarks" / "conftest.py", "a") as f:
+        f.write("\ndef pytest_benchmark_update_json(config, benchmarks, output_json):\n    pass\n")
+    assert cli.main([*PB, "--tree", str(suite), "--no-ingest", *FAST]) == cli.EXIT_REFUSED
+    assert "unknown hook 'pytest_benchmark_update_json'" in capsys.readouterr().err
+
+
+def test_a_module_that_fails_to_import_is_left_out(suite, capsys):
+    """pytest stops a session with a collection error (exit 2); the module is warned about and left
+    out, and the other modules' cases still run."""
+    (suite / "benchmarks" / "test_broken.py").write_text("import no_such_module\n")
+    assert (
+        cli.main([*PB, "--tree", str(suite), "--filter", "fixture", "--run-key", "b", "--no-ingest", *FAST])
+        == cli.EXIT_OK
+    )
+    assert "skipped benchmarks/test_broken.py: ModuleNotFoundError: No module named" in capsys.readouterr().err
+    assert results(suite, "b")[(f"{FILE}::test_fixture", "{}")]["measurement"]["status"] == "success"
+
+
+def test_an_xfailed_test_keeps_its_timing(suite, capsys):
+    """pytest reports an xfailed test as skipped: what the fixture timed before it failed is kept,
+    and one that failed before timing anything is skipped."""
+    (suite / "benchmarks" / "test_bm.py").write_text(
+        textwrap.dedent("""
+            import pytest
+
+            @pytest.mark.xfail(reason="known")
+            def test_timed(benchmark):
+                benchmark(sorted, [3, 2, 1])
+                assert False
+
+            @pytest.mark.xfail(reason="known")
+            def test_early(benchmark):
+                assert False
+        """)
+    )
+    assert cli.main([*PB, "--tree", str(suite), "--run-key", "x", "--no-ingest", *FAST]) == cli.EXIT_OK
+    found = results(suite, "x")
+    assert found[(f"{FILE}::test_timed", "{}")]["measurement"]["status"] == "success"
+    early = found[(f"{FILE}::test_early", "{}")]
+    assert early["measurement"]["status"] == "skipped"
+    assert early["provenance"]["info"]["message"] == "xfail: known"
+
+
+def test_pedantic_setup_and_teardown_run_untimed_around_every_call(suite, capsys):
+    """setup's (args, kwargs) are the call's, a fresh list each time, so sorting in place
+    never sees a sorted one; teardown gets the same arguments."""
+    (suite / "benchmarks" / "test_bm.py").write_text(
+        textwrap.dedent("""
+            import time
+
+            def test_setup(benchmark):
+                calls = []
+
+                def setup():
+                    time.sleep(0.002)  # would dominate the timing if it were timed
+                    return (list(range(100, 0, -1)),), {}
+
+                def teardown(data):
+                    assert data == sorted(data)
+                    calls.append(data)
+
+                benchmark.pedantic(list.sort, setup=setup, teardown=teardown, rounds=3, iterations=1)
+                assert calls
+        """)
+    )
+    assert cli.main([*PB, "--tree", str(suite), "--run-key", "p", "--no-ingest", *FAST]) == cli.EXIT_OK
+    document = results(suite, "p")[(f"{FILE}::test_setup", "{}")]
+    assert document["measurement"]["status"] == "success"
+    observations = document["measurement"]["observations"]
+    assert len(observations) == 4 and all(o["value"] < 0.002 for o in observations)
+    # pedantic's rounds are recorded, not applied; its iterations=1 is pytest-benchmark's default
+    assert document["provenance"]["info"]["pytest_benchmark"]["pedantic"] == {"rounds": 3}
+
+
+def test_a_test_whose_parameters_have_the_same_repr_is_left_out(suite, capsys):
+    """They would be one workload, and which pytest id each kept is no identity to keep a series by."""
+    (suite / "benchmarks" / "test_bm.py").write_text(
+        textwrap.dedent("""
+            import pytest
+
+            class Same:
+                def __init__(self, n):
+                    self.n = n
+                def __repr__(self):
+                    return "Same(...)"
+
+            @pytest.mark.parametrize("x", [Same(1), Same(2)], ids=["one", "two"])
+            def test_same(benchmark, x):
+                benchmark(lambda: x.n)
+
+            def test_other(benchmark):
+                benchmark(sorted, [])
+        """)
+    )
+    assert cli.main([*PB, "--tree", str(suite), "--run-key", "s", "--no-ingest", *FAST]) == cli.EXIT_OK
+    assert f"skipped {FILE}::test_same: two of its parametrizations have the same repr()" in capsys.readouterr().err
+    assert list(results(suite, "s")) == [(f"{FILE}::test_other", "{}")]
+
+
+def test_variants_is_refused(suite, capsys):
+    argv = ["compare", str(suite), "--profile", "variants", "--adapter", "pytest-benchmark", "--suite", "benchmarks"]
+    assert cli.main([*argv, "--rounds", "1"]) == cli.EXIT_REFUSED
+    assert "does not support pytest-benchmark" in capsys.readouterr().err
+
+
+def test_the_tree(suite):
+    """As for asv's benchmark directory: the git checkout, else the directory holding PATH, so
+    `bx bench benchmarks` and `bx bench . --suite benchmarks` name the same cases."""
+    if bench.snapshot._run(["git", "rev-parse", "--show-toplevel"], cwd=suite):
+        pytest.skip("the temporary directory is inside a git checkout")
+    assert bench.tests_target(suite / "benchmarks") == (str(suite), "benchmarks")
+    assert bench.tests_target(suite / "benchmarks" / "test_bm.py") == (str(suite / "benchmarks"), "test_bm.py")
+    bench.snapshot._run(["git", "init", "-q"], cwd=suite)
+    (suite / "benchmarks" / "pyproject.toml").write_text("[tool.pytest.ini_options]\n")  # not read
+    assert bench.tests_target(suite) == (str(suite), ".")
+    assert bench.tests_target(suite / "benchmarks" / "test_bm.py") == (str(suite), FILE)
+
+
+def test_a_test_node_and_filter_are_refused(suite, capsys):
+    argv = ["bench", f"{FILE}::test_sorted", "--adapter", "pytest-benchmark", "--filter", "100"]
+    assert cli.main(argv) == cli.EXIT_REFUSED
+    assert "a FILE::TEST target names a case" in capsys.readouterr().err
+
+
+def test_tests_outside_the_target_are_refused(suite, tmp):
+    """pytest names tests relative to its rootdir, the target, whose configuration applies to them."""
+    (tmp / "elsewhere.py").write_text("def test_x(benchmark):\n    benchmark(sorted, [])\n")
+    with pytest.raises(pytestbench.Unsupported, match="outside the target"):
+        pytestbench.locate(suite, "../elsewhere.py", dict(os.environ))
+
+
+def test_runs_from_the_checkout(suite, capsys):
+    """As `pytest` usually is: a path relative to the checkout opens, at import and in the test.
+    `benchmark(fn, ...)` passes any keyword argument on, and `disabled` is False."""
+    (suite / "data.txt").write_text("3 1 2")
+    (suite / "benchmarks" / "test_bm.py").write_text(
+        textwrap.dedent("""
+            DATA = open("data.txt").read()
+
+            def test_cwd(benchmark):
+                assert not benchmark.disabled
+                assert benchmark(lambda function: sorted(function.split()), function=DATA) == ["1", "2", "3"]
+        """)
+    )
+    assert cli.main([*PB, "--tree", str(suite), "--run-key", "w", "--no-ingest", *FAST]) == cli.EXIT_OK
+    assert results(suite, "w")[(f"{FILE}::test_cwd", "{}")]["measurement"]["status"] == "success"
+    assert not (suite / ".pytest_cache").exists()
